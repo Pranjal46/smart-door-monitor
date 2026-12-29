@@ -22,8 +22,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LockOpen
@@ -38,6 +40,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,6 +69,7 @@ import androidx.compose.ui.unit.sp
 import com.smartdoormonitor.data.AppSettings
 import com.smartdoormonitor.data.PermissionStatus
 import com.smartdoormonitor.data.SlideshowFolderInfo
+import com.smartdoormonitor.data.SlideshowSourceType
 import com.smartdoormonitor.data.UnlockMode
 import com.smartdoormonitor.data.WebhookMethod
 import com.smartdoormonitor.ui.components.AppPickerDialog
@@ -78,9 +82,13 @@ fun SettingsScreen(
     settings: AppSettings,
     permissions: PermissionStatus,
     folderInfo: SlideshowFolderInfo,
+    isImportingPhotos: Boolean,
+    photoStatusMessage: String?,
     testUnlockMessage: String?,
     testUnlockIsError: Boolean,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
+    onPickGooglePhotos: () -> Unit,
+    onClearCachedPhotos: () -> Unit,
     onPickSlideshowFolder: () -> Unit,
     onTestStream: () -> Unit,
     onTestUnlock: () -> Unit,
@@ -587,40 +595,158 @@ fun SettingsScreen(
                     title = "Idle Slideshow & Brightness",
                     icon = Icons.Rounded.PhotoLibrary
                 ) {
-                    Row(
+                    // Active slideshow source summary
+                    val activeSourceSubtitle = when (folderInfo.sourceType) {
+                        SlideshowSourceType.CACHED_PICKER -> {
+                            val fallbackNote = if (folderInfo.localPhotoCount > 0) {
+                                " · Local fallback ready (${folderInfo.localPhotoCount})"
+                            } else {
+                                ""
+                            }
+                            "${folderInfo.cachedPhotoCount} cached photo(s) active offline$fallbackNote"
+                        }
+                        SlideshowSourceType.LOCAL_FOLDER -> {
+                            "${folderInfo.localPhotoCount} photo(s) from local folder"
+                        }
+                        SlideshowSourceType.NONE -> {
+                            folderInfo.errorMessage ?: "No slideshow photos configured yet"
+                        }
+                    }
+
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(MonitorColors.SurfaceElevated)
                             .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = when (folderInfo.sourceType) {
+                                SlideshowSourceType.CACHED_PICKER -> "Active Source: Google Photos Cache"
+                                SlideshowSourceType.LOCAL_FOLDER -> "Active Source: ${folderInfo.localFolderName}"
+                                SlideshowSourceType.NONE -> "Active Source: Clock Only"
+                            },
+                            color = MonitorColors.TextPrimary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = activeSourceSubtitle,
+                            color = if (folderInfo.errorMessage != null && folderInfo.sourceType == SlideshowSourceType.NONE) {
+                                MonitorColors.WarningAmber
+                            } else {
+                                MonitorColors.TextSecondary
+                            },
+                            fontSize = 12.sp
+                        )
+                        if (folderInfo.sourceType != SlideshowSourceType.LOCAL_FOLDER && settings.slideshowFolderUri.isNotBlank()) {
+                            Text(
+                                text = "Local folder saved: ${folderInfo.localFolderName}",
+                                color = MonitorColors.TextMuted,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    // Action buttons: Google Photos Picker & Local Folder alongside each other
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = onPickGooglePhotos,
+                            enabled = !isImportingPhotos,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MonitorColors.AccentBlue,
+                                contentColor = Color(0xFF04131E)
+                            )
+                        ) {
+                            if (isImportingPhotos) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color(0xFF04131E)
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Rounded.AddPhotoAlternate,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Pick Photos from Google Photos",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onPickSlideshowFolder,
+                            enabled = !isImportingPhotos
+                        ) {
+                            Icon(
+                                Icons.Rounded.FolderOpen,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Select Local Folder")
+                        }
+                    }
+
+                    // Cached count + Clear Cached Photos button
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = folderInfo.displayName,
-                                color = MonitorColors.TextPrimary,
-                                fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp
+                        Text(
+                            text = "Cached offline photos: ${folderInfo.cachedPhotoCount}",
+                            color = MonitorColors.TextSecondary,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        OutlinedButton(
+                            onClick = onClearCachedPhotos,
+                            enabled = folderInfo.cachedPhotoCount > 0 && !isImportingPhotos,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
                             )
-                            Text(
-                                text = folderInfo.errorMessage
-                                    ?: "${folderInfo.photoUris.size} photo(s) loaded",
-                                color = if (folderInfo.errorMessage != null) {
-                                    MonitorColors.WarningAmber
-                                } else {
-                                    MonitorColors.TextSecondary
-                                },
-                                fontSize = 12.sp
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(onClick = onPickSlideshowFolder) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Choose")
+                            Text("Clear Cached Photos", fontSize = 12.sp)
                         }
                     }
+
+                    if (!photoStatusMessage.isNullOrBlank()) {
+                        Text(
+                            text = photoStatusMessage,
+                            color = if (isImportingPhotos) MonitorColors.AccentBlue else MonitorColors.UnlockGreen,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+
+                    Text(
+                        text = "Tip: Picked photos are copied into internal storage so they work offline permanently. Clearing them falls back to your local folder.",
+                        color = MonitorColors.TextMuted,
+                        fontSize = 11.sp
+                    )
+
+                    ToggleRow(
+                        title = "Shuffle Photos",
+                        subtitle = "Randomize slideshow order on load",
+                        checked = settings.shuffleSlideshow,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(shuffleSlideshow = checked) }
+                        }
+                    )
 
                     Text(
                         text = "Photo Interval",

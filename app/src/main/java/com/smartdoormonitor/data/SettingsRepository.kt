@@ -40,6 +40,7 @@ class SettingsRepository(private val context: Context) {
         val WEBHOOK_AUTH_HEADER = stringPreferencesKey("webhook_auth_header")
         val SLIDESHOW_FOLDER_URI = stringPreferencesKey("slideshow_folder_uri")
         val SLIDESHOW_INTERVAL_SEC = intPreferencesKey("slideshow_interval_sec")
+        val SHUFFLE_SLIDESHOW = booleanPreferencesKey("shuffle_slideshow")
         val IDLE_BRIGHTNESS = floatPreferencesKey("idle_brightness")
         val ALERT_BRIGHTNESS = floatPreferencesKey("alert_brightness")
         val AUTO_DIM_IDLE = booleanPreferencesKey("auto_dim_idle")
@@ -78,6 +79,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.WEBHOOK_AUTH_HEADER] = updated.webhookAuthHeader.trim()
             prefs[Keys.SLIDESHOW_FOLDER_URI] = updated.slideshowFolderUri
             prefs[Keys.SLIDESHOW_INTERVAL_SEC] = updated.slideshowIntervalSeconds.coerceIn(5, 300)
+            prefs[Keys.SHUFFLE_SLIDESHOW] = updated.shuffleSlideshow
             prefs[Keys.IDLE_BRIGHTNESS] = updated.idleBrightness.coerceIn(0.05f, 1.0f)
             prefs[Keys.ALERT_BRIGHTNESS] = updated.alertBrightness.coerceIn(0.2f, 1.0f)
             prefs[Keys.AUTO_DIM_IDLE] = updated.autoDimInIdle
@@ -103,6 +105,7 @@ class SettingsRepository(private val context: Context) {
         webhookAuthHeader = this[Keys.WEBHOOK_AUTH_HEADER] ?: "",
         slideshowFolderUri = this[Keys.SLIDESHOW_FOLDER_URI] ?: "",
         slideshowIntervalSeconds = (this[Keys.SLIDESHOW_INTERVAL_SEC] ?: AppSettings.DEFAULT_SLIDESHOW_INTERVAL_SECONDS).coerceIn(5, 300),
+        shuffleSlideshow = this[Keys.SHUFFLE_SLIDESHOW] ?: true,
         idleBrightness = (this[Keys.IDLE_BRIGHTNESS] ?: AppSettings.DEFAULT_IDLE_BRIGHTNESS).coerceIn(0.05f, 1.0f),
         alertBrightness = (this[Keys.ALERT_BRIGHTNESS] ?: AppSettings.DEFAULT_ALERT_BRIGHTNESS).coerceIn(0.2f, 1.0f),
         autoDimInIdle = this[Keys.AUTO_DIM_IDLE] ?: true,

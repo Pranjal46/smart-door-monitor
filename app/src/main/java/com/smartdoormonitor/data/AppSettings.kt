@@ -38,6 +38,7 @@ data class AppSettings(
     val webhookAuthHeader: String = "",
     val slideshowFolderUri: String = "",
     val slideshowIntervalSeconds: Int = DEFAULT_SLIDESHOW_INTERVAL_SECONDS,
+    val shuffleSlideshow: Boolean = true,
     val idleBrightness: Float = DEFAULT_IDLE_BRIGHTNESS,
     val alertBrightness: Float = DEFAULT_ALERT_BRIGHTNESS,
     val autoDimInIdle: Boolean = true,

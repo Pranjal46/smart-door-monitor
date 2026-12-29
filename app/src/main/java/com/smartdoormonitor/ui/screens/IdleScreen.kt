@@ -210,7 +210,7 @@ fun IdleScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = folderInfo.errorMessage
-                        ?: "Select a photo folder in Settings to enable ambient slideshow",
+                        ?: "Pick photos from Google Photos or select a local folder in Settings",
                     color = MonitorColors.TextMuted.copy(alpha = 0.85f),
                     fontSize = 13.sp
                 )

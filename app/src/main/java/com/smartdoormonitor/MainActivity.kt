@@ -10,6 +10,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
@@ -179,6 +180,9 @@ private fun SmartDoorMonitorRoot(
     var folderInfo by remember {
         mutableStateOf(SlideshowFolderInfo(displayName = "Not selected", photoUris = emptyList()))
     }
+    var photoRefreshToken by remember { mutableIntStateOf(0) }
+    var isImportingPhotos by remember { mutableStateOf(false) }
+    var photoStatusMessage by remember { mutableStateOf<String?>(null) }
     var isStreamMuted by remember(settings.muteStreamAudio) { mutableStateOf(settings.muteStreamAudio) }
     var cooldownRemaining by remember { mutableIntStateOf(0) }
     var testUnlockMessage by remember { mutableStateOf<String?>(null) }
@@ -193,6 +197,28 @@ private fun SmartDoorMonitorRoot(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Android native Photo Picker (supports Google Photos cloud albums)
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia()
+    ) { uris: List<Uri> ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        scope.launch {
+            isImportingPhotos = true
+            photoStatusMessage = "Importing 0 / ${uris.size} photo(s)…"
+            val result = container.photoRepository.importPickerPhotos(uris) { done, total ->
+                photoStatusMessage = "Importing $done / $total photo(s)…"
+            }
+            isImportingPhotos = false
+            photoRefreshToken += 1
+
+            val parts = mutableListOf<String>()
+            if (result.importedCount > 0) parts.add("Cached ${result.importedCount} new photo(s)")
+            if (result.skippedDuplicates > 0) parts.add("${result.skippedDuplicates} duplicate(s) skipped")
+            if (result.failedCount > 0) parts.add("${result.failedCount} failed")
+            photoStatusMessage = parts.joinToString(" · ").ifBlank { "No photos imported" }
+        }
     }
 
     // SAF folder picker launcher with persisted read URI permission
@@ -226,9 +252,12 @@ private fun SmartDoorMonitorRoot(
         permissions = PermissionHelper.checkAll(activity)
     }
 
-    // Load photos whenever the configured slideshow folder URI changes
-    LaunchedEffect(settings.slideshowFolderUri) {
-        folderInfo = container.photoRepository.loadPhotosFromTreeUri(settings.slideshowFolderUri)
+    // Load unified slideshow source (cached picker photos preferred, local folder fallback)
+    LaunchedEffect(settings.slideshowFolderUri, settings.shuffleSlideshow, photoRefreshToken) {
+        folderInfo = container.photoRepository.loadSlideshowPhotos(
+            treeUriString = settings.slideshowFolderUri,
+            shuffle = settings.shuffleSlideshow
+        )
     }
 
     // Adjust screen brightness smoothly per active mode
@@ -391,10 +420,32 @@ private fun SmartDoorMonitorRoot(
                 settings = settings,
                 permissions = permissions,
                 folderInfo = folderInfo,
+                isImportingPhotos = isImportingPhotos,
+                photoStatusMessage = photoStatusMessage,
                 testUnlockMessage = testUnlockMessage,
                 testUnlockIsError = testUnlockIsError,
                 onUpdateSettings = { transform ->
                     scope.launch { container.settingsRepository.update(transform) }
+                },
+                onPickGooglePhotos = {
+                    runCatching {
+                        photoPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    }.onFailure { err ->
+                        photoStatusMessage = "Could not open Photo Picker: ${err.localizedMessage}"
+                    }
+                },
+                onClearCachedPhotos = {
+                    scope.launch {
+                        val removed = container.photoRepository.clearCachedPhotos()
+                        photoRefreshToken += 1
+                        photoStatusMessage = if (removed > 0) {
+                            "Cleared $removed cached photo(s)"
+                        } else {
+                            "Cache is already empty"
+                        }
+                    }
                 },
                 onPickSlideshowFolder = {
                     runCatching { folderPickerLauncher.launch(null) }
