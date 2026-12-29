@@ -1,0 +1,445 @@
+package com.smartdoormonitor
+
+import android.Manifest
+import android.app.KeyguardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
+import com.smartdoormonitor.data.AppMode
+import com.smartdoormonitor.data.PermissionHelper
+import com.smartdoormonitor.data.SlideshowFolderInfo
+import com.smartdoormonitor.services.ScreenWakeHelper
+import com.smartdoormonitor.services.VoicePromptManager
+import com.smartdoormonitor.ui.screens.IdleScreen
+import com.smartdoormonitor.ui.screens.LiveCameraScreen
+import com.smartdoormonitor.ui.screens.SettingsScreen
+import com.smartdoormonitor.ui.theme.SmartDoorMonitorTheme
+import com.smartdoormonitor.unlock.UnlockResult
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+class MainActivity : ComponentActivity() {
+
+    private val container: AppContainer
+        get() = (application as SmartDoorApplication).container
+
+    private lateinit var voicePromptManager: VoicePromptManager
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        configureKioskWindow()
+        enableImmersiveMode()
+
+        voicePromptManager = VoicePromptManager(
+            context = this,
+            onStatusChanged = { voiceState, detail ->
+                container.appStateManager.updateVoiceState(voiceState, detail)
+            },
+            onMutePlayerRequested = { muted ->
+                container.rtspPlayerManager.setVoiceMuted(muted)
+            }
+        )
+
+        handleIncomingIntent(intent)
+
+        setContent {
+            SmartDoorMonitorTheme {
+                SmartDoorMonitorRoot(
+                    activity = this,
+                    container = container,
+                    voicePromptManager = voicePromptManager,
+                    onApplyBrightness = { brightness -> applyScreenBrightness(brightness) }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        enableImmersiveMode()
+        ScreenWakeHelper.cancelAlertNotification(this)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            enableImmersiveMode()
+        }
+    }
+
+    override fun onDestroy() {
+        voicePromptManager.release()
+        super.onDestroy()
+    }
+
+    private fun configureKioskWindow() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON or
+                    WindowManager.LayoutParams.FLAG_DISMISS_KEYGUARD
+            )
+        }
+
+        val km = getSystemService(KEYGUARD_SERVICE) as? KeyguardManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                km?.requestDismissKeyguard(this, null)
+            }
+        }
+    }
+
+    private fun enableImmersiveMode() {
+        val controller = WindowInsetsControllerCompat(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+
+    private fun applyScreenBrightness(targetBrightness: Float) {
+        val params = window.attributes
+        params.screenBrightness = targetBrightness
+        window.attributes = params
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action != ScreenWakeHelper.ACTION_MOTION_ALERT) return
+        val source = intent.getStringExtra(ScreenWakeHelper.EXTRA_ALERT_SOURCE) ?: "Tapo Motion Alert"
+        ScreenWakeHelper.wakeScreenTemporarily(this)
+        ScreenWakeHelper.cancelAlertNotification(this)
+
+        lifecycleScope.launch {
+            val settings = container.settingsRepository.getCurrentSettings()
+            container.appStateManager.onMotionAlert(
+                durationSeconds = settings.liveDurationSeconds,
+                sourceLabel = source,
+                isTestStream = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmartDoorMonitorRoot(
+    activity: ComponentActivity,
+    container: AppContainer,
+    voicePromptManager: VoicePromptManager,
+    onApplyBrightness: (Float) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val loadedSettings by container.settingsRepository.settingsFlow
+        .collectAsStateWithLifecycle(initialValue = null)
+    val settings = loadedSettings ?: return
+    val uiState by container.appStateManager.uiState.collectAsStateWithLifecycle()
+    val streamState by container.rtspPlayerManager.streamState.collectAsStateWithLifecycle()
+    val hasRenderedFirstFrame by container.rtspPlayerManager.hasRenderedFirstFrame.collectAsStateWithLifecycle()
+
+    var permissions by remember { mutableStateOf(PermissionHelper.checkAll(activity)) }
+    var folderInfo by remember {
+        mutableStateOf(SlideshowFolderInfo(displayName = "Not selected", photoUris = emptyList()))
+    }
+    var isStreamMuted by remember(settings.muteStreamAudio) { mutableStateOf(settings.muteStreamAudio) }
+    var cooldownRemaining by remember { mutableIntStateOf(0) }
+    var testUnlockMessage by remember { mutableStateOf<String?>(null) }
+    var testUnlockIsError by remember { mutableStateOf(false) }
+
+    // Refresh permission status whenever user returns from Android Settings
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissions = PermissionHelper.checkAll(activity)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // SAF folder picker launcher with persisted read URI permission
+    val folderPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                activity.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            scope.launch {
+                container.settingsRepository.update {
+                    it.copy(slideshowFolderUri = uri.toString())
+                }
+            }
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        permissions = PermissionHelper.checkAll(activity)
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        permissions = PermissionHelper.checkAll(activity)
+    }
+
+    // Load photos whenever the configured slideshow folder URI changes
+    LaunchedEffect(settings.slideshowFolderUri) {
+        folderInfo = container.photoRepository.loadPhotosFromTreeUri(settings.slideshowFolderUri)
+    }
+
+    // Adjust screen brightness smoothly per active mode
+    LaunchedEffect(uiState.mode, settings.autoDimInIdle, settings.idleBrightness, settings.alertBrightness) {
+        when (uiState.mode) {
+            AppMode.IDLE -> {
+                val target = if (settings.autoDimInIdle) {
+                    settings.idleBrightness.coerceIn(0.05f, 1.0f)
+                } else {
+                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                }
+                onApplyBrightness(target)
+            }
+            AppMode.LIVE_ALERT -> {
+                onApplyBrightness(settings.alertBrightness.coerceIn(0.25f, 1.0f))
+            }
+            AppMode.SETTINGS -> {
+                onApplyBrightness(settings.alertBrightness.coerceAtLeast(0.65f))
+            }
+        }
+    }
+
+    // Start or keep RTSP stream alive on mode changes (never restarts on consecutive motion alerts!)
+    LaunchedEffect(uiState.mode, settings.rtspUrl) {
+        if (uiState.mode == AppMode.LIVE_ALERT) {
+            container.rtspPlayerManager.startOrKeepPlaying(
+                rtspUrl = settings.rtspUrl,
+                muteAudio = isStreamMuted
+            )
+        } else {
+            voicePromptManager.cancel()
+            container.rtspPlayerManager.stop()
+        }
+    }
+
+    // Countdown timer loop during Live Alert Mode
+    LaunchedEffect(uiState.mode, uiState.alertSessionId) {
+        if (uiState.mode != AppMode.LIVE_ALERT) return@LaunchedEffect
+        while (true) {
+            delay(1_000L)
+            cooldownRemaining = container.unlockCoordinator.remainingCooldownSeconds(settings)
+            val expired = container.appStateManager.decrementTimer()
+            if (expired) break
+        }
+    }
+
+    // Auto-clear unlock status banner after a few seconds
+    LaunchedEffect(uiState.unlockBanner?.timestampMs) {
+        val banner = uiState.unlockBanner ?: return@LaunchedEffect
+        if (banner.isInProgress) return@LaunchedEffect
+        delay(5_000L)
+        container.appStateManager.clearUnlockBanner()
+    }
+
+    val triggerDoorUnlock: (Boolean) -> Unit = { fromSettings ->
+        scope.launch {
+            if (!fromSettings) {
+                container.appStateManager.setUnlockBanner("Unlocking door…", isInProgress = true)
+            } else {
+                testUnlockMessage = "Triggering unlock…"
+                testUnlockIsError = false
+            }
+
+            when (val result = container.unlockCoordinator.triggerUnlock(settings)) {
+                is UnlockResult.Success -> {
+                    cooldownRemaining = container.unlockCoordinator.remainingCooldownSeconds(settings)
+                    if (fromSettings) {
+                        testUnlockMessage = result.message
+                        testUnlockIsError = false
+                    } else {
+                        container.appStateManager.setUnlockBanner(result.message, isError = false)
+                    }
+                }
+                is UnlockResult.CooldownActive -> {
+                    cooldownRemaining = result.remainingSeconds
+                    val msg = "Cooldown active (${result.remainingSeconds}s)"
+                    if (fromSettings) {
+                        testUnlockMessage = msg
+                        testUnlockIsError = true
+                    } else {
+                        container.appStateManager.setUnlockBanner(msg, isError = true)
+                    }
+                }
+                is UnlockResult.Error -> {
+                    if (fromSettings) {
+                        testUnlockMessage = result.reason
+                        testUnlockIsError = true
+                    } else {
+                        container.appStateManager.setUnlockBanner(result.reason, isError = true)
+                    }
+                }
+            }
+        }
+    }
+
+    // Trigger Voice Prompt flow ONCE per alert session after live video frame is visible
+    LaunchedEffect(
+        uiState.mode,
+        uiState.alertSessionId,
+        hasRenderedFirstFrame,
+        settings.voicePromptEnabled
+    ) {
+        if (uiState.mode != AppMode.LIVE_ALERT) return@LaunchedEffect
+        if (!settings.voicePromptEnabled) return@LaunchedEffect
+        if (uiState.isTestStream) return@LaunchedEffect
+        if (uiState.voicePromptConsumedForSession) return@LaunchedEffect
+        if (!hasRenderedFirstFrame) return@LaunchedEffect
+        if (voicePromptManager.isRunning()) return@LaunchedEffect
+
+        container.appStateManager.markVoicePromptConsumed(uiState.alertSessionId)
+        delay(300L)
+        voicePromptManager.startPromptAndListen(settings) {
+            triggerDoorUnlock(false)
+        }
+    }
+
+    Crossfade(
+        targetState = uiState.mode,
+        animationSpec = tween(durationMillis = 320),
+        label = "appModeTransition"
+    ) { mode ->
+        when (mode) {
+            AppMode.IDLE -> IdleScreen(
+                settings = settings,
+                folderInfo = folderInfo,
+                permissions = permissions,
+                onOpenSettings = {
+                    testUnlockMessage = null
+                    container.appStateManager.openSettings()
+                },
+                onOpenLivePreview = {
+                    container.appStateManager.onMotionAlert(
+                        durationSeconds = settings.liveDurationSeconds,
+                        sourceLabel = "Live Preview",
+                        isTestStream = true
+                    )
+                }
+            )
+
+            AppMode.LIVE_ALERT -> LiveCameraScreen(
+                exoPlayer = container.rtspPlayerManager.player,
+                uiState = uiState,
+                streamState = streamState,
+                hasRenderedFirstFrame = hasRenderedFirstFrame,
+                isMuted = isStreamMuted,
+                cooldownRemainingSeconds = cooldownRemaining,
+                onToggleMute = {
+                    isStreamMuted = !isStreamMuted
+                    container.rtspPlayerManager.setUserMuted(isStreamMuted)
+                },
+                onRetryStream = { container.rtspPlayerManager.retryNow() },
+                onUnlockDoor = { triggerDoorUnlock(false) },
+                onDismiss = {
+                    voicePromptManager.cancel()
+                    container.appStateManager.dismissLiveToIdle()
+                }
+            )
+
+            AppMode.SETTINGS -> SettingsScreen(
+                settings = settings,
+                permissions = permissions,
+                folderInfo = folderInfo,
+                testUnlockMessage = testUnlockMessage,
+                testUnlockIsError = testUnlockIsError,
+                onUpdateSettings = { transform ->
+                    scope.launch { container.settingsRepository.update(transform) }
+                },
+                onPickSlideshowFolder = {
+                    runCatching { folderPickerLauncher.launch(null) }
+                },
+                onTestStream = {
+                    container.appStateManager.onMotionAlert(
+                        durationSeconds = settings.liveDurationSeconds,
+                        sourceLabel = "Test Stream",
+                        isTestStream = true
+                    )
+                },
+                onTestUnlock = { triggerDoorUnlock(true) },
+                onTestVoicePrompt = {
+                    voicePromptManager.startPromptAndListen(settings) {
+                        triggerDoorUnlock(true)
+                    }
+                },
+                onOpenNotificationListenerSettings = {
+                    runCatching { activity.startActivity(PermissionHelper.notificationListenerIntent()) }
+                },
+                onOpenAccessibilitySettings = {
+                    runCatching { activity.startActivity(PermissionHelper.accessibilityIntent()) }
+                },
+                onOpenOverlaySettings = {
+                    runCatching { activity.startActivity(PermissionHelper.overlayIntent(activity)) }
+                },
+                onOpenFullScreenIntentSettings = {
+                    runCatching { activity.startActivity(PermissionHelper.fullScreenIntentSettings(activity)) }
+                },
+                onRequestMicrophone = {
+                    micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                },
+                onRequestPostNotifications = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                onOpenBatteryOptimization = {
+                    runCatching { activity.startActivity(PermissionHelper.batteryOptimizationIntent(activity)) }
+                },
+                onOpenAppDetails = {
+                    runCatching { activity.startActivity(PermissionHelper.appDetailsIntent(activity)) }
+                },
+                onBackToIdle = { container.appStateManager.closeSettings() }
+            )
+        }
+    }
+}

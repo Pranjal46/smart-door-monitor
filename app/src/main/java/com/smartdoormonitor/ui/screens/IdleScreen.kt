@@ -1,0 +1,285 @@
+package com.smartdoormonitor.ui.screens
+
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.request.crossfade
+import com.smartdoormonitor.data.AppSettings
+import com.smartdoormonitor.data.PermissionStatus
+import com.smartdoormonitor.data.SlideshowFolderInfo
+import com.smartdoormonitor.ui.components.StatusBadge
+import com.smartdoormonitor.ui.theme.MonitorColors
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+@Composable
+fun IdleScreen(
+    settings: AppSettings,
+    folderInfo: SlideshowFolderInfo,
+    permissions: PermissionStatus,
+    onOpenSettings: () -> Unit,
+    onOpenLivePreview: () -> Unit
+) {
+    val context = LocalContext.current
+    var currentTimeMs by remember { mutableStateOf(System.currentTimeMillis()) }
+    var photoIndex by remember(folderInfo.photoUris) { mutableIntStateOf(0) }
+
+    // Update ambient clock every 15 seconds (and immediately on minute boundary)
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTimeMs = System.currentTimeMillis()
+            val msIntoSecond = currentTimeMs % 1000L
+            delay(1000L - msIntoSecond + 10L)
+        }
+    }
+
+    // Advance slideshow photo on configured interval
+    LaunchedEffect(folderInfo.photoUris, settings.slideshowIntervalSeconds) {
+        if (folderInfo.photoUris.size <= 1) return@LaunchedEffect
+        val intervalMs = settings.slideshowIntervalSeconds.coerceIn(5, 300) * 1_000L
+        while (true) {
+            delay(intervalMs)
+            photoIndex = (photoIndex + 1) % folderInfo.photoUris.size
+        }
+    }
+
+    // Subtle periodic clock shift to reduce OLED burn-in on the OnePlus 9
+    val minuteSlot = (currentTimeMs / 60_000L).toFloat()
+    val clockShiftX = (sin(minuteSlot * 0.45f) * 14f).roundToInt()
+    val clockShiftY = (cos(minuteSlot * 0.35f) * 8f).roundToInt()
+
+    val timeFormat = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
+    val dateFormat = remember { SimpleDateFormat("EEEE, d MMM", Locale.getDefault()) }
+    val dateObj = remember(currentTimeMs / 60_000L) { Date(currentTimeMs) }
+
+    val kenBurns = rememberInfiniteTransition(label = "kenBurns")
+    val photoScale by kenBurns.animateFloat(
+        initialValue = 1.0f,
+        targetValue = 1.06f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 28_000, easing = LinearEasing)
+        ),
+        label = "photoScale"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MonitorColors.PureBlack)
+    ) {
+        // Full-screen cross-fading slideshow background
+        if (folderInfo.photoUris.isNotEmpty()) {
+            val activeUri = folderInfo.photoUris[photoIndex % folderInfo.photoUris.size]
+            Crossfade(
+                targetState = activeUri,
+                animationSpec = tween(durationMillis = 1_400),
+                label = "photoCrossfade"
+            ) { uri ->
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(uri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = "Slideshow photo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = photoScale
+                            scaleY = photoScale
+                        }
+                )
+            }
+
+            // Subtle dark scrim so ambient clock remains crisp over any photo
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Black.copy(alpha = 0.30f),
+                                Color.Black.copy(alpha = 0.18f),
+                                Color.Black.copy(alpha = 0.62f)
+                            )
+                        )
+                    )
+            )
+        } else {
+            // Minimal dark ambient gradient when no photo folder is configured
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF0E1722),
+                                MonitorColors.PureBlack
+                            )
+                        )
+                    )
+            )
+        }
+
+        // Ambient clock & date overlay (bottom-left or center depending on whether photos exist)
+        val hasPhotos = folderInfo.photoUris.isNotEmpty()
+        Column(
+            modifier = Modifier
+                .align(if (hasPhotos) Alignment.BottomStart else Alignment.Center)
+                .padding(horizontal = 36.dp, vertical = 32.dp)
+                .offset { IntOffset(clockShiftX, clockShiftY) },
+            horizontalAlignment = if (hasPhotos) Alignment.Start else Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = timeFormat.format(dateObj),
+                style = TextStyle(
+                    fontSize = if (hasPhotos) 76.sp else 104.sp,
+                    fontWeight = FontWeight.ExtraLight,
+                    letterSpacing = (-2.5).sp,
+                    color = Color.White.copy(alpha = 0.90f),
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.7f),
+                        blurRadius = 18f
+                    )
+                )
+            )
+            Text(
+                text = dateFormat.format(dateObj),
+                style = TextStyle(
+                    fontSize = if (hasPhotos) 20.sp else 24.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = 0.5.sp,
+                    color = Color.White.copy(alpha = 0.72f),
+                    shadow = Shadow(
+                        color = Color.Black.copy(alpha = 0.7f),
+                        blurRadius = 12f
+                    )
+                )
+            )
+            if (!hasPhotos) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = folderInfo.errorMessage
+                        ?: "Select a photo folder in Settings to enable ambient slideshow",
+                    color = MonitorColors.TextMuted.copy(alpha = 0.85f),
+                    fontSize = 13.sp
+                )
+            }
+        }
+
+        // Top-right semi-transparent controls (subtle live preview + Settings gear)
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(18.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (!permissions.notificationListenerGranted) {
+                StatusBadge(
+                    label = "Notification access off",
+                    dotColor = MonitorColors.WarningAmber,
+                    pulse = true
+                )
+            }
+
+            IconButton(
+                onClick = onOpenLivePreview,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.28f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Videocam,
+                    contentDescription = "Preview live camera",
+                    tint = Color.White.copy(alpha = 0.55f),
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onOpenSettings,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.28f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Settings,
+                    contentDescription = "Open settings",
+                    tint = Color.White.copy(alpha = 0.62f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+        }
+
+        // Bottom-right subtle armed indicator when listening is active
+        if (permissions.notificationListenerGranted) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = "● Monitoring",
+                    color = MonitorColors.UnlockGreen.copy(alpha = 0.42f),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}

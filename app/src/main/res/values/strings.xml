@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart Door Monitor</string>
+    <string name="notification_listener_label">Smart Door Motion Listener</string>
+    <string name="accessibility_service_label">Smart Door Unlock (HomeMate)</string>
+    <string name="accessibility_service_description">Used exclusively to open HomeMate Smart and tap the configured Unlock Door button when you trigger a door unlock from Smart Door Monitor, then return to the live camera feed.</string>
+    <string name="alert_channel_name">Door Motion Alerts</string>
+    <string name="alert_channel_description">High-priority alerts used to wake the display and show the live door camera.</string>
+</resources>

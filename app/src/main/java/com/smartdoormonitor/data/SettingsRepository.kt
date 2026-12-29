@@ -1,0 +1,111 @@
+package com.smartdoormonitor.data
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import java.io.IOException
+
+private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "smart_door_monitor_settings"
+)
+
+class SettingsRepository(private val context: Context) {
+
+    private object Keys {
+        val RTSP_URL = stringPreferencesKey("rtsp_url")
+        val TRIGGER_PACKAGE = stringPreferencesKey("trigger_package")
+        val TRIGGER_KEYWORDS = stringPreferencesKey("trigger_keywords")
+        val LIVE_DURATION_SEC = intPreferencesKey("live_duration_sec")
+        val VOICE_PROMPT_ENABLED = booleanPreferencesKey("voice_prompt_enabled")
+        val VOICE_PROMPT_TEXT = stringPreferencesKey("voice_prompt_text")
+        val VOICE_TRIGGER_KEYWORDS = stringPreferencesKey("voice_trigger_keywords")
+        val VOICE_LISTEN_TIMEOUT_SEC = intPreferencesKey("voice_listen_timeout_sec")
+        val UNLOCK_MODE = stringPreferencesKey("unlock_mode")
+        val HOMEMATE_PACKAGE = stringPreferencesKey("homemate_package")
+        val HOMEMATE_BUTTON_TEXT = stringPreferencesKey("homemate_button_text")
+        val UNLOCK_COOLDOWN_SEC = intPreferencesKey("unlock_cooldown_sec")
+        val WEBHOOK_URL = stringPreferencesKey("webhook_url")
+        val WEBHOOK_METHOD = stringPreferencesKey("webhook_method")
+        val WEBHOOK_AUTH_HEADER = stringPreferencesKey("webhook_auth_header")
+        val SLIDESHOW_FOLDER_URI = stringPreferencesKey("slideshow_folder_uri")
+        val SLIDESHOW_INTERVAL_SEC = intPreferencesKey("slideshow_interval_sec")
+        val IDLE_BRIGHTNESS = floatPreferencesKey("idle_brightness")
+        val ALERT_BRIGHTNESS = floatPreferencesKey("alert_brightness")
+        val AUTO_DIM_IDLE = booleanPreferencesKey("auto_dim_idle")
+        val MUTE_STREAM_AUDIO = booleanPreferencesKey("mute_stream_audio")
+    }
+
+    val settingsFlow: Flow<AppSettings> = context.dataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs -> prefs.toAppSettings() }
+
+    suspend fun getCurrentSettings(): AppSettings = settingsFlow.first()
+
+    suspend fun update(transform: (AppSettings) -> AppSettings) {
+        context.dataStore.edit { prefs ->
+            val updated = transform(prefs.toAppSettings())
+            prefs[Keys.RTSP_URL] = updated.rtspUrl.trim()
+            prefs[Keys.TRIGGER_PACKAGE] = updated.triggerPackageName.trim()
+            prefs[Keys.TRIGGER_KEYWORDS] = updated.triggerKeywords
+            prefs[Keys.LIVE_DURATION_SEC] = updated.liveDurationSeconds.coerceIn(15, 120)
+            prefs[Keys.VOICE_PROMPT_ENABLED] = updated.voicePromptEnabled
+            prefs[Keys.VOICE_PROMPT_TEXT] = updated.voicePromptText
+            prefs[Keys.VOICE_TRIGGER_KEYWORDS] = updated.voiceTriggerKeywords
+            prefs[Keys.VOICE_LISTEN_TIMEOUT_SEC] = updated.voiceListenTimeoutSeconds.coerceIn(3, 15)
+            prefs[Keys.UNLOCK_MODE] = updated.unlockMode.name
+            prefs[Keys.HOMEMATE_PACKAGE] = updated.homeMatePackageName.trim()
+            prefs[Keys.HOMEMATE_BUTTON_TEXT] = updated.homeMateButtonText
+            prefs[Keys.UNLOCK_COOLDOWN_SEC] = updated.unlockCooldownSeconds.coerceIn(2, 30)
+            prefs[Keys.WEBHOOK_URL] = updated.webhookUrl.trim()
+            prefs[Keys.WEBHOOK_METHOD] = updated.webhookMethod.name
+            prefs[Keys.WEBHOOK_AUTH_HEADER] = updated.webhookAuthHeader.trim()
+            prefs[Keys.SLIDESHOW_FOLDER_URI] = updated.slideshowFolderUri
+            prefs[Keys.SLIDESHOW_INTERVAL_SEC] = updated.slideshowIntervalSeconds.coerceIn(5, 300)
+            prefs[Keys.IDLE_BRIGHTNESS] = updated.idleBrightness.coerceIn(0.05f, 1.0f)
+            prefs[Keys.ALERT_BRIGHTNESS] = updated.alertBrightness.coerceIn(0.2f, 1.0f)
+            prefs[Keys.AUTO_DIM_IDLE] = updated.autoDimInIdle
+            prefs[Keys.MUTE_STREAM_AUDIO] = updated.muteStreamAudio
+        }
+    }
+
+    private fun Preferences.toAppSettings(): AppSettings = AppSettings(
+        rtspUrl = this[Keys.RTSP_URL] ?: AppSettings.DEFAULT_RTSP_URL,
+        triggerPackageName = this[Keys.TRIGGER_PACKAGE] ?: AppSettings.DEFAULT_TRIGGER_PACKAGE,
+        triggerKeywords = this[Keys.TRIGGER_KEYWORDS] ?: AppSettings.DEFAULT_TRIGGER_KEYWORDS,
+        liveDurationSeconds = (this[Keys.LIVE_DURATION_SEC] ?: AppSettings.DEFAULT_LIVE_DURATION_SECONDS).coerceIn(15, 120),
+        voicePromptEnabled = this[Keys.VOICE_PROMPT_ENABLED] ?: true,
+        voicePromptText = this[Keys.VOICE_PROMPT_TEXT] ?: AppSettings.DEFAULT_VOICE_PROMPT_TEXT,
+        voiceTriggerKeywords = this[Keys.VOICE_TRIGGER_KEYWORDS] ?: AppSettings.DEFAULT_VOICE_KEYWORDS,
+        voiceListenTimeoutSeconds = (this[Keys.VOICE_LISTEN_TIMEOUT_SEC] ?: AppSettings.DEFAULT_VOICE_TIMEOUT_SECONDS).coerceIn(3, 15),
+        unlockMode = UnlockMode.fromName(this[Keys.UNLOCK_MODE]),
+        homeMatePackageName = this[Keys.HOMEMATE_PACKAGE] ?: AppSettings.DEFAULT_HOMEMATE_PACKAGE,
+        homeMateButtonText = this[Keys.HOMEMATE_BUTTON_TEXT] ?: AppSettings.DEFAULT_HOMEMATE_BUTTON_TEXT,
+        unlockCooldownSeconds = (this[Keys.UNLOCK_COOLDOWN_SEC] ?: AppSettings.DEFAULT_UNLOCK_COOLDOWN_SECONDS).coerceIn(2, 30),
+        webhookUrl = this[Keys.WEBHOOK_URL] ?: "",
+        webhookMethod = WebhookMethod.fromName(this[Keys.WEBHOOK_METHOD]),
+        webhookAuthHeader = this[Keys.WEBHOOK_AUTH_HEADER] ?: "",
+        slideshowFolderUri = this[Keys.SLIDESHOW_FOLDER_URI] ?: "",
+        slideshowIntervalSeconds = (this[Keys.SLIDESHOW_INTERVAL_SEC] ?: AppSettings.DEFAULT_SLIDESHOW_INTERVAL_SECONDS).coerceIn(5, 300),
+        idleBrightness = (this[Keys.IDLE_BRIGHTNESS] ?: AppSettings.DEFAULT_IDLE_BRIGHTNESS).coerceIn(0.05f, 1.0f),
+        alertBrightness = (this[Keys.ALERT_BRIGHTNESS] ?: AppSettings.DEFAULT_ALERT_BRIGHTNESS).coerceIn(0.2f, 1.0f),
+        autoDimInIdle = this[Keys.AUTO_DIM_IDLE] ?: true,
+        muteStreamAudio = this[Keys.MUTE_STREAM_AUDIO] ?: false
+    )
+}

@@ -1,0 +1,69 @@
+package com.smartdoormonitor.data
+
+enum class UnlockMode(val label: String) {
+    ACCESSIBILITY("Accessibility (HomeMate Smart)"),
+    WEBHOOK("HTTP Webhook");
+
+    companion object {
+        fun fromName(name: String?): UnlockMode =
+            entries.firstOrNull { it.name == name } ?: ACCESSIBILITY
+    }
+}
+
+enum class WebhookMethod(val label: String) {
+    GET("GET"),
+    POST("POST");
+
+    companion object {
+        fun fromName(name: String?): WebhookMethod =
+            entries.firstOrNull { it.name == name } ?: GET
+    }
+}
+
+data class AppSettings(
+    val rtspUrl: String = DEFAULT_RTSP_URL,
+    val triggerPackageName: String = DEFAULT_TRIGGER_PACKAGE,
+    val triggerKeywords: String = DEFAULT_TRIGGER_KEYWORDS,
+    val liveDurationSeconds: Int = DEFAULT_LIVE_DURATION_SECONDS,
+    val voicePromptEnabled: Boolean = true,
+    val voicePromptText: String = DEFAULT_VOICE_PROMPT_TEXT,
+    val voiceTriggerKeywords: String = DEFAULT_VOICE_KEYWORDS,
+    val voiceListenTimeoutSeconds: Int = DEFAULT_VOICE_TIMEOUT_SECONDS,
+    val unlockMode: UnlockMode = UnlockMode.ACCESSIBILITY,
+    val homeMatePackageName: String = DEFAULT_HOMEMATE_PACKAGE,
+    val homeMateButtonText: String = DEFAULT_HOMEMATE_BUTTON_TEXT,
+    val unlockCooldownSeconds: Int = DEFAULT_UNLOCK_COOLDOWN_SECONDS,
+    val webhookUrl: String = "",
+    val webhookMethod: WebhookMethod = WebhookMethod.GET,
+    val webhookAuthHeader: String = "",
+    val slideshowFolderUri: String = "",
+    val slideshowIntervalSeconds: Int = DEFAULT_SLIDESHOW_INTERVAL_SECONDS,
+    val idleBrightness: Float = DEFAULT_IDLE_BRIGHTNESS,
+    val alertBrightness: Float = DEFAULT_ALERT_BRIGHTNESS,
+    val autoDimInIdle: Boolean = true,
+    val muteStreamAudio: Boolean = false
+) {
+    fun parsedTriggerKeywords(): List<String> = parseKeywords(triggerKeywords)
+    fun parsedVoiceKeywords(): List<String> = parseKeywords(voiceTriggerKeywords)
+
+    companion object {
+        const val DEFAULT_RTSP_URL = "rtsp://pranjal:YOUR_PASSWORD@192.168.1.12:554/stream2"
+        const val DEFAULT_TRIGGER_PACKAGE = "com.tplink.iot"
+        const val DEFAULT_TRIGGER_KEYWORDS = "motion, person, door, detected"
+        const val DEFAULT_LIVE_DURATION_SECONDS = 45
+        const val DEFAULT_VOICE_PROMPT_TEXT = "Do you want to unlock the door?"
+        const val DEFAULT_VOICE_KEYWORDS = "yes, open, unlock"
+        const val DEFAULT_VOICE_TIMEOUT_SECONDS = 6
+        const val DEFAULT_HOMEMATE_PACKAGE = "homemate.smart"
+        const val DEFAULT_HOMEMATE_BUTTON_TEXT = "unlock door"
+        const val DEFAULT_UNLOCK_COOLDOWN_SECONDS = 5
+        const val DEFAULT_SLIDESHOW_INTERVAL_SECONDS = 15
+        const val DEFAULT_IDLE_BRIGHTNESS = 0.15f
+        const val DEFAULT_ALERT_BRIGHTNESS = 1.0f
+
+        fun parseKeywords(raw: String): List<String> =
+            raw.split(',', '\n', ';')
+                .map { it.trim().lowercase() }
+                .filter { it.isNotEmpty() }
+    }
+}
