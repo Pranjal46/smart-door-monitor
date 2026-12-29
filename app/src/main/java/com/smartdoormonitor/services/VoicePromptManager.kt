@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioManager
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -14,11 +15,26 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import androidx.core.content.ContextCompat
 import com.smartdoormonitor.data.AppSettings
 import com.smartdoormonitor.data.VoiceUiState
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import java.util.UUID
+
+data class TtsVoiceOption(
+    val name: String,
+    val displayLabel: String,
+    val localeTag: String,
+    val languageLabel: String,
+    val genderLabel: String?,
+    val isIndianLocale: Boolean,
+    val isNetwork: Boolean,
+    val quality: Int
+)
 
 class VoicePromptManager(
     private val context: Context,
@@ -34,6 +50,10 @@ class VoicePromptManager(
     private var listenDeadlineRunnable: Runnable? = null
     private var onUnlockCallback: (() -> Unit)? = null
     private var currentKeywords: List<String> = emptyList()
+    private var cachedVoiceObjects: Map<String, Voice> = emptyMap()
+
+    private val _availableVoices = MutableStateFlow<List<TtsVoiceOption>>(emptyList())
+    val availableVoices: StateFlow<List<TtsVoiceOption>> = _availableVoices.asStateFlow()
 
     init {
         initTts()
@@ -58,6 +78,7 @@ class VoicePromptManager(
                             engine.setLanguage(Locale.US)
                         }
                         ttsReady = true
+                        refreshVoices()
                         pendingSpeechTask?.invoke()
                         pendingSpeechTask = null
                     } else {
@@ -68,7 +89,94 @@ class VoicePromptManager(
         }
     }
 
+    fun refreshVoices() {
+        mainHandler.post {
+            val engine = ttsEngine
+            if (engine == null || !ttsReady) return@post
+
+            val rawVoices = runCatching { engine.voices }.getOrNull().orEmpty()
+            val byName = mutableMapOf<String, Voice>()
+            val options = mutableListOf<TtsVoiceOption>()
+
+            for (voice in rawVoices) {
+                val voiceName = voice.name ?: continue
+                val locale = voice.locale ?: continue
+                byName[voiceName] = voice
+
+                val localeTag = locale.toLanguageTag()
+                val isIndian = locale.country.equals("IN", ignoreCase = true) ||
+                    localeTag.startsWith("en-IN", ignoreCase = true) ||
+                    localeTag.startsWith("hi-IN", ignoreCase = true)
+                val languageLabel = buildLanguageLabel(locale)
+                val genderLabel = inferVoiceGender(voice)
+                val isNetwork = voice.isNetworkConnectionRequired
+
+                val friendlyName = buildFriendlyLabel(
+                    locale = locale,
+                    languageLabel = languageLabel,
+                    genderLabel = genderLabel,
+                    voiceName = voiceName,
+                    isNetwork = isNetwork
+                )
+
+                options.add(
+                    TtsVoiceOption(
+                        name = voiceName,
+                        displayLabel = friendlyName,
+                        localeTag = localeTag,
+                        languageLabel = languageLabel,
+                        genderLabel = genderLabel,
+                        isIndianLocale = isIndian,
+                        isNetwork = isNetwork,
+                        quality = voice.quality
+                    )
+                )
+            }
+
+            cachedVoiceObjects = byName
+
+            // Prioritize: en-IN -> hi-IN -> other *-IN -> English -> other locales; offline before network; higher quality first.
+            val sorted = options.sortedWith(
+                compareBy<TtsVoiceOption>(
+                    { localePriorityRank(it.localeTag, it.isIndianLocale) },
+                    { it.isNetwork },
+                    { -it.quality },
+                    { genderSortRank(it.genderLabel) },
+                    { it.displayLabel.lowercase(Locale.ROOT) },
+                    { it.name.lowercase(Locale.ROOT) }
+                )
+            )
+
+            _availableVoices.value = sorted
+        }
+    }
+
     fun isRunning(): Boolean = activeFlow
+
+    fun previewPrompt(settings: AppSettings) {
+        mainHandler.post {
+            val promptText = settings.voicePromptText.trim()
+                .ifBlank { AppSettings.DEFAULT_VOICE_PROMPT_TEXT }
+
+            val runPreview = {
+                val engine = ttsEngine
+                if (engine != null && ttsReady) {
+                    applyVoiceConfig(engine, settings)
+                    engine.setOnUtteranceProgressListener(null)
+                    val params = Bundle().apply {
+                        putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                    }
+                    engine.speak(promptText, TextToSpeech.QUEUE_FLUSH, params, "preview_${UUID.randomUUID()}")
+                }
+            }
+
+            if (ttsReady) {
+                runPreview()
+            } else {
+                pendingSpeechTask = runPreview
+            }
+        }
+    }
 
     fun startPromptAndListen(settings: AppSettings, onUnlockMatched: () -> Unit) {
         mainHandler.post {
@@ -100,20 +208,21 @@ class VoicePromptManager(
             onStatusChanged(VoiceUiState.SPEAKING_PROMPT, promptText)
             onMutePlayerRequested(true)
 
-            speakText(promptText) {
+            speakText(promptText, settings) {
                 if (!activeFlow) return@speakText
                 beginListening(timeoutMs)
             }
         }
     }
 
-    fun speakConfirmation(text: String) {
+    fun speakConfirmation(text: String, settings: AppSettings) {
         mainHandler.post {
-            val bundle = Bundle().apply {
-                putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
-            }
             val engine = ttsEngine
             if (engine != null && ttsReady) {
+                applyVoiceConfig(engine, settings)
+                val bundle = Bundle().apply {
+                    putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
+                }
                 engine.setOnUtteranceProgressListener(null)
                 engine.speak(text, TextToSpeech.QUEUE_FLUSH, bundle, "confirm_${UUID.randomUUID()}")
             }
@@ -138,15 +247,45 @@ class VoicePromptManager(
             runCatching { ttsEngine?.shutdown() }
             ttsEngine = null
             ttsReady = false
+            cachedVoiceObjects = emptyMap()
+            _availableVoices.value = emptyList()
         }
     }
 
-    private fun speakText(phrase: String, afterDone: () -> Unit) {
+    private fun applyVoiceConfig(engine: TextToSpeech, settings: AppSettings) {
+        val safeRate = settings.voiceSpeechRate.coerceIn(0.7f, 1.3f)
+        val safePitch = settings.voicePitch.coerceIn(0.7f, 1.3f)
+        runCatching { engine.setSpeechRate(safeRate) }
+        runCatching { engine.setPitch(safePitch) }
+
+        val targetName = settings.selectedVoiceName.trim()
+        if (targetName.isNotEmpty()) {
+            val matchedVoice = cachedVoiceObjects[targetName]
+                ?: runCatching { engine.voices?.firstOrNull { it.name == targetName } }.getOrNull()
+            if (matchedVoice != null) {
+                runCatching { engine.voice = matchedVoice }
+            }
+        } else {
+            val fallbackLocale = Locale.getDefault()
+            runCatching {
+                val res = engine.setLanguage(fallbackLocale)
+                if (res == TextToSpeech.LANG_MISSING_DATA ||
+                    res == TextToSpeech.LANG_NOT_SUPPORTED
+                ) {
+                    engine.setLanguage(Locale.US)
+                }
+            }
+        }
+    }
+
+    private fun speakText(phrase: String, settings: AppSettings, afterDone: () -> Unit) {
         val runSpeak = {
             val engine = ttsEngine
             if (engine == null || !ttsReady) {
                 afterDone()
             } else {
+                applyVoiceConfig(engine, settings)
+
                 val utteranceId = "prompt_${UUID.randomUUID()}"
                 engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(id: String?) {}
@@ -275,7 +414,6 @@ class VoicePromptManager(
         if (matched) {
             val callback = onUnlockCallback
             finishFlow(VoiceUiState.CONFIRMED_UNLOCK, "Unlocking door")
-            speakConfirmation("Unlocking door")
             callback?.invoke()
             return
         }
@@ -312,5 +450,94 @@ class VoicePromptManager(
             recognizer?.destroy()
         }
         recognizer = null
+    }
+
+    private fun localePriorityRank(localeTag: String, isIndian: Boolean): Int {
+        val tag = localeTag.lowercase(Locale.ROOT)
+        return when {
+            tag == "en-in" -> 0
+            tag == "hi-in" -> 1
+            isIndian -> 2
+            tag.startsWith("en-") -> 3
+            tag == "en" -> 4
+            else -> 5
+        }
+    }
+
+    private fun genderSortRank(genderLabel: String?): Int = when (genderLabel) {
+        "Male" -> 0
+        "Female" -> 1
+        else -> 2
+    }
+
+    private fun buildLanguageLabel(locale: Locale): String {
+        val lang = locale.displayLanguage.replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString()
+        }
+        val country = locale.displayCountry
+        return if (country.isNotBlank()) "$lang ($country)" else lang
+    }
+
+    private fun buildFriendlyLabel(
+        locale: Locale,
+        languageLabel: String,
+        genderLabel: String?,
+        voiceName: String,
+        isNetwork: Boolean
+    ): String {
+        val shortCode = voiceName
+            .substringAfter("-x-", missingDelimiterValue = voiceName)
+            .substringBefore("-local")
+            .substringBefore("-network")
+            .uppercase(Locale.ROOT)
+            .take(12)
+        val parts = mutableListOf(languageLabel)
+        if (!genderLabel.isNullOrBlank()) parts.add(genderLabel)
+        parts.add(if (isNetwork) "Network" else "Offline")
+        return if (shortCode.isNotBlank()) {
+            "${parts.joinToString(" · ")} [$shortCode]"
+        } else {
+            parts.joinToString(" · ")
+        }
+    }
+
+    /**
+     * Best-effort gender identification from Android TTS voice name and feature metadata.
+     * Note: Android's Voice API does not expose an official gender field, so we check explicit
+     * tags first and then known Google Speech Services Indian/English voice identifiers.
+     */
+    private fun inferVoiceGender(voice: Voice): String? {
+        val nameLower = voice.name.lowercase(Locale.ROOT)
+        val featuresJoined = runCatching {
+            voice.features?.joinToString(" ")?.lowercase(Locale.ROOT).orEmpty()
+        }.getOrDefault("")
+        val combined = "$nameLower $featuresJoined"
+
+        if (combined.contains("female") || combined.contains("#female") || combined.contains("woman")) {
+            return "Female"
+        }
+        if (combined.contains("male") || combined.contains("#male") || combined.contains("man")) {
+            return "Male"
+        }
+
+        // Known Google Speech Services voice IDs (India + common English locales)
+        val knownMaleIds = listOf(
+            "-x-end-", "-x-ene-", "-x-hie-", // en-IN & hi-IN male
+            "-x-aub-", "-x-aud-",            // en-AU male
+            "-x-gbb-", "-x-gbd-", "-x-rjs-", // en-GB male
+            "-x-iol-", "-x-iom-", "-x-tpd-"  // en-US male
+        )
+        val knownFemaleIds = listOf(
+            "-x-ena-", "-x-enc-", "-x-ahp-", // en-IN female
+            "-x-hia-", "-x-hid-",            // hi-IN female
+            "-x-aua-", "-x-auc-",            // en-AU female
+            "-x-gba-", "-x-gbc-", "-x-fis-", // en-GB female
+            "-x-sfg-", "-x-tpf-", "-x-iob-", "-x-iog-" // en-US female
+        )
+
+        if (knownMaleIds.any { nameLower.contains(it) }) return "Male"
+        if (knownFemaleIds.any { nameLower.contains(it) }) return "Female"
+
+        return null
     }
 }

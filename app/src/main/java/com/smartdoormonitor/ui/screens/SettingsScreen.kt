@@ -22,8 +22,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -64,16 +67,22 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.smartdoormonitor.data.AppSettings
 import com.smartdoormonitor.data.PermissionStatus
+import com.smartdoormonitor.data.PhotoFitMode
+import com.smartdoormonitor.data.ScreenOrientationMode
 import com.smartdoormonitor.data.SlideshowFolderInfo
 import com.smartdoormonitor.data.SlideshowSourceType
 import com.smartdoormonitor.data.UnlockMode
 import com.smartdoormonitor.data.WebhookMethod
+import com.smartdoormonitor.services.TtsVoiceOption
 import com.smartdoormonitor.ui.components.AppPickerDialog
+import com.smartdoormonitor.ui.components.VoicePickerDialog
 import com.smartdoormonitor.ui.theme.MonitorColors
+import java.util.Locale
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -82,6 +91,7 @@ fun SettingsScreen(
     settings: AppSettings,
     permissions: PermissionStatus,
     folderInfo: SlideshowFolderInfo,
+    availableVoices: List<TtsVoiceOption>,
     isImportingPhotos: Boolean,
     photoStatusMessage: String?,
     testUnlockMessage: String?,
@@ -90,6 +100,8 @@ fun SettingsScreen(
     onPickGooglePhotos: () -> Unit,
     onClearCachedPhotos: () -> Unit,
     onPickSlideshowFolder: () -> Unit,
+    onPreviewVoice: () -> Unit,
+    onOpenTtsSettings: () -> Unit,
     onTestStream: () -> Unit,
     onTestUnlock: () -> Unit,
     onTestVoicePrompt: () -> Unit,
@@ -105,6 +117,7 @@ fun SettingsScreen(
 ) {
     var showTriggerAppPicker by remember { mutableStateOf(false) }
     var showHomeMateAppPicker by remember { mutableStateOf(false) }
+    var showVoicePicker by remember { mutableStateOf(false) }
     var showRtspPassword by remember { mutableStateOf(false) }
 
     // Keep local text state decoupled from async DataStore emissions so typing never jumps the cursor
@@ -139,6 +152,17 @@ fun SettingsScreen(
                 onUpdateSettings { it.copy(homeMatePackageName = pkg) }
             },
             onDismiss = { showHomeMateAppPicker = false }
+        )
+    }
+
+    if (showVoicePicker) {
+        VoicePickerDialog(
+            voices = availableVoices,
+            selectedVoiceName = settings.selectedVoiceName,
+            onSelectVoice = { voiceName ->
+                onUpdateSettings { it.copy(selectedVoiceName = voiceName) }
+            },
+            onDismiss = { showVoicePicker = false }
         )
     }
 
@@ -387,6 +411,16 @@ fun SettingsScreen(
 
             // 4. Voice Prompt & Hands-Free Unlock
             item {
+                val selectedVoiceLabel = remember(availableVoices, settings.selectedVoiceName) {
+                    if (settings.selectedVoiceName.isBlank()) {
+                        "System Default"
+                    } else {
+                        availableVoices.firstOrNull { it.name == settings.selectedVoiceName }
+                            ?.displayLabel
+                            ?: settings.selectedVoiceName
+                    }
+                }
+
                 SettingsCard(
                     title = "Voice Prompt & Hands-Free Unlock",
                     icon = Icons.Rounded.RecordVoiceOver
@@ -407,10 +441,104 @@ fun SettingsScreen(
                             onUpdateSettings { s -> s.copy(voicePromptText = it) }
                         },
                         label = { Text("TTS Prompt Text") },
+                        placeholder = { Text(AppSettings.DEFAULT_VOICE_PROMPT_TEXT) },
                         enabled = settings.voicePromptEnabled,
-                        singleLine = true,
+                        maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    // TTS Voice picker dropdown + Preview Voice button side-by-side
+                    Text(
+                        text = "Spoken Voice (${availableVoices.count { it.isIndianLocale }} Indian / ${availableVoices.size} total)",
+                        color = MonitorColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MonitorColors.SurfaceElevated)
+                                .border(1.dp, MonitorColors.BorderSubtle, RoundedCornerShape(10.dp))
+                                .clickable { showVoicePicker = true }
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = selectedVoiceLabel,
+                                color = MonitorColors.TextPrimary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = "Select voice",
+                                tint = MonitorColors.TextSecondary
+                            )
+                        }
+
+                        Button(
+                            onClick = onPreviewVoice,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MonitorColors.AccentBlue,
+                                contentColor = Color(0xFF04131E)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.VolumeUp,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Preview Voice", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                        }
+                    }
+
+                    SliderSetting(
+                        label = "Speech Rate",
+                        valueText = String.format(Locale.US, "%.2fx", settings.voiceSpeechRate),
+                        value = settings.voiceSpeechRate,
+                        valueRange = 0.7f..1.3f,
+                        steps = 11,
+                        onValueChange = { v ->
+                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.7f, 1.3f)
+                            onUpdateSettings { it.copy(voiceSpeechRate = snapped) }
+                        }
+                    )
+
+                    SliderSetting(
+                        label = "Pitch",
+                        valueText = String.format(Locale.US, "%.2fx", settings.voicePitch),
+                        value = settings.voicePitch,
+                        valueRange = 0.7f..1.3f,
+                        steps = 11,
+                        onValueChange = { v ->
+                            val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.7f, 1.3f)
+                            onUpdateSettings { it.copy(voicePitch = snapped) }
+                        }
+                    )
+
+                    OutlinedButton(
+                        onClick = onOpenTtsSettings,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Open Android TTS Settings")
+                    }
 
                     OutlinedTextField(
                         value = voiceKeywords,
@@ -747,6 +875,48 @@ fun SettingsScreen(
                             onUpdateSettings { it.copy(shuffleSlideshow = checked) }
                         }
                     )
+
+                    Text(
+                        text = "Photo Fit Mode",
+                        color = MonitorColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        PhotoFitMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.photoFitMode == mode,
+                                onClick = {
+                                    onUpdateSettings { it.copy(photoFitMode = mode) }
+                                },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Orientation",
+                        color = MonitorColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ScreenOrientationMode.entries.forEach { mode ->
+                            FilterChip(
+                                selected = settings.screenOrientationMode == mode,
+                                onClick = {
+                                    onUpdateSettings { it.copy(screenOrientationMode = mode) }
+                                },
+                                label = { Text(mode.label) }
+                            )
+                        }
+                    }
 
                     Text(
                         text = "Photo Interval",

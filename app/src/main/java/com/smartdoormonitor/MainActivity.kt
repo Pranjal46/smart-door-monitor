@@ -3,9 +3,11 @@ package com.smartdoormonitor
 import android.Manifest
 import android.app.KeyguardManager
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -33,6 +35,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.smartdoormonitor.data.AppMode
 import com.smartdoormonitor.data.PermissionHelper
+import com.smartdoormonitor.data.ScreenOrientationMode
 import com.smartdoormonitor.data.SlideshowFolderInfo
 import com.smartdoormonitor.services.ScreenWakeHelper
 import com.smartdoormonitor.services.VoicePromptManager
@@ -175,6 +178,7 @@ private fun SmartDoorMonitorRoot(
     val uiState by container.appStateManager.uiState.collectAsStateWithLifecycle()
     val streamState by container.rtspPlayerManager.streamState.collectAsStateWithLifecycle()
     val hasRenderedFirstFrame by container.rtspPlayerManager.hasRenderedFirstFrame.collectAsStateWithLifecycle()
+    val availableVoices by voicePromptManager.availableVoices.collectAsStateWithLifecycle()
 
     var permissions by remember { mutableStateOf(PermissionHelper.checkAll(activity)) }
     var folderInfo by remember {
@@ -188,11 +192,21 @@ private fun SmartDoorMonitorRoot(
     var testUnlockMessage by remember { mutableStateOf<String?>(null) }
     var testUnlockIsError by remember { mutableStateOf(false) }
 
-    // Refresh permission status whenever user returns from Android Settings
+    // Apply user-configured orientation dynamically without recreating the activity
+    LaunchedEffect(settings.screenOrientationMode) {
+        activity.requestedOrientation = when (settings.screenOrientationMode) {
+            ScreenOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            ScreenOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            ScreenOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
+    // Refresh permission status and TTS voices whenever user returns from Android Settings
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permissions = PermissionHelper.checkAll(activity)
+                voicePromptManager.refreshVoices()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -370,6 +384,7 @@ private fun SmartDoorMonitorRoot(
         container.appStateManager.markVoicePromptConsumed(uiState.alertSessionId)
         delay(300L)
         voicePromptManager.startPromptAndListen(settings) {
+            voicePromptManager.speakConfirmation("Unlocking door", settings)
             triggerDoorUnlock(false)
         }
     }
@@ -420,6 +435,7 @@ private fun SmartDoorMonitorRoot(
                 settings = settings,
                 permissions = permissions,
                 folderInfo = folderInfo,
+                availableVoices = availableVoices,
                 isImportingPhotos = isImportingPhotos,
                 photoStatusMessage = photoStatusMessage,
                 testUnlockMessage = testUnlockMessage,
@@ -450,6 +466,24 @@ private fun SmartDoorMonitorRoot(
                 onPickSlideshowFolder = {
                     runCatching { folderPickerLauncher.launch(null) }
                 },
+                onPreviewVoice = {
+                    voicePromptManager.previewPrompt(settings)
+                },
+                onOpenTtsSettings = {
+                    runCatching {
+                        activity.startActivity(
+                            Intent("com.android.settings.TTS_SETTINGS")
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }.onFailure {
+                        runCatching {
+                            activity.startActivity(
+                                Intent(Settings.ACTION_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }
+                    }
+                },
                 onTestStream = {
                     container.appStateManager.onMotionAlert(
                         durationSeconds = settings.liveDurationSeconds,
@@ -460,6 +494,7 @@ private fun SmartDoorMonitorRoot(
                 onTestUnlock = { triggerDoorUnlock(true) },
                 onTestVoicePrompt = {
                     voicePromptManager.startPromptAndListen(settings) {
+                        voicePromptManager.speakConfirmation("Unlocking door", settings)
                         triggerDoorUnlock(true)
                     }
                 },

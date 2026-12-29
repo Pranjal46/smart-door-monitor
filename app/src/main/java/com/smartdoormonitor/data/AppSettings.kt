@@ -20,6 +20,27 @@ enum class WebhookMethod(val label: String) {
     }
 }
 
+enum class PhotoFitMode(val label: String) {
+    FIT_WITH_BLUR("Fit with Blur"),
+    FILL_SCREEN("Fill Screen");
+
+    companion object {
+        fun fromName(name: String?): PhotoFitMode =
+            entries.firstOrNull { it.name == name } ?: FIT_WITH_BLUR
+    }
+}
+
+enum class ScreenOrientationMode(val label: String) {
+    AUTO("Auto / Sensor"),
+    LANDSCAPE("Landscape"),
+    PORTRAIT("Portrait");
+
+    companion object {
+        fun fromName(name: String?): ScreenOrientationMode =
+            entries.firstOrNull { it.name == name } ?: AUTO
+    }
+}
+
 data class AppSettings(
     val rtspUrl: String = DEFAULT_RTSP_URL,
     val triggerPackageName: String = DEFAULT_TRIGGER_PACKAGE,
@@ -29,6 +50,9 @@ data class AppSettings(
     val voicePromptText: String = DEFAULT_VOICE_PROMPT_TEXT,
     val voiceTriggerKeywords: String = DEFAULT_VOICE_KEYWORDS,
     val voiceListenTimeoutSeconds: Int = DEFAULT_VOICE_TIMEOUT_SECONDS,
+    val selectedVoiceName: String = "",
+    val voiceSpeechRate: Float = DEFAULT_VOICE_SPEECH_RATE,
+    val voicePitch: Float = DEFAULT_VOICE_PITCH,
     val unlockMode: UnlockMode = UnlockMode.ACCESSIBILITY,
     val homeMatePackageName: String = DEFAULT_HOMEMATE_PACKAGE,
     val homeMateButtonText: String = DEFAULT_HOMEMATE_BUTTON_TEXT,
@@ -39,6 +63,8 @@ data class AppSettings(
     val slideshowFolderUri: String = "",
     val slideshowIntervalSeconds: Int = DEFAULT_SLIDESHOW_INTERVAL_SECONDS,
     val shuffleSlideshow: Boolean = true,
+    val photoFitMode: PhotoFitMode = PhotoFitMode.FIT_WITH_BLUR,
+    val screenOrientationMode: ScreenOrientationMode = ScreenOrientationMode.AUTO,
     val idleBrightness: Float = DEFAULT_IDLE_BRIGHTNESS,
     val alertBrightness: Float = DEFAULT_ALERT_BRIGHTNESS,
     val autoDimInIdle: Boolean = true,
@@ -52,9 +78,11 @@ data class AppSettings(
         const val DEFAULT_TRIGGER_PACKAGE = "com.tplink.iot"
         const val DEFAULT_TRIGGER_KEYWORDS = "motion, person, door, detected"
         const val DEFAULT_LIVE_DURATION_SECONDS = 45
-        const val DEFAULT_VOICE_PROMPT_TEXT = "Do you want to unlock the door?"
+        const val DEFAULT_VOICE_PROMPT_TEXT = "Someone is at the door. Would you like me to unlock it?"
         const val DEFAULT_VOICE_KEYWORDS = "yes, open, unlock"
         const val DEFAULT_VOICE_TIMEOUT_SECONDS = 6
+        const val DEFAULT_VOICE_SPEECH_RATE = 1.0f
+        const val DEFAULT_VOICE_PITCH = 1.0f
         const val DEFAULT_HOMEMATE_PACKAGE = "homemate.smart"
         const val DEFAULT_HOMEMATE_BUTTON_TEXT = "unlock door"
         const val DEFAULT_UNLOCK_COOLDOWN_SECONDS = 5

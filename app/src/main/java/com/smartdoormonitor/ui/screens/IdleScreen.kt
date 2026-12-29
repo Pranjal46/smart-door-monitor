@@ -1,5 +1,6 @@
 package com.smartdoormonitor.ui.screens
 
+import android.os.Build
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Videocam
@@ -34,6 +36,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -51,6 +54,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.smartdoormonitor.data.AppSettings
 import com.smartdoormonitor.data.PermissionStatus
+import com.smartdoormonitor.data.PhotoFitMode
 import com.smartdoormonitor.data.SlideshowFolderInfo
 import com.smartdoormonitor.ui.components.StatusBadge
 import com.smartdoormonitor.ui.theme.MonitorColors
@@ -74,7 +78,7 @@ fun IdleScreen(
     var currentTimeMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var photoIndex by remember(folderInfo.photoUris) { mutableIntStateOf(0) }
 
-    // Update ambient clock every 15 seconds (and immediately on minute boundary)
+    // Update ambient clock every second
     LaunchedEffect(Unit) {
         while (true) {
             currentTimeMs = System.currentTimeMillis()
@@ -103,13 +107,13 @@ fun IdleScreen(
     val dateObj = remember(currentTimeMs / 60_000L) { Date(currentTimeMs) }
 
     val kenBurns = rememberInfiniteTransition(label = "kenBurns")
-    val photoScale by kenBurns.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.06f,
+    val bgPhotoScale by kenBurns.animateFloat(
+        initialValue = 1.04f,
+        targetValue = 1.12f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 28_000, easing = LinearEasing)
         ),
-        label = "photoScale"
+        label = "bgPhotoScale"
     )
 
     Box(
@@ -117,46 +121,109 @@ fun IdleScreen(
             .fillMaxSize()
             .background(MonitorColors.PureBlack)
     ) {
-        // Full-screen cross-fading slideshow background
-        if (folderInfo.photoUris.isNotEmpty()) {
+        val hasPhotos = folderInfo.photoUris.isNotEmpty()
+        if (hasPhotos) {
             val activeUri = folderInfo.photoUris[photoIndex % folderInfo.photoUris.size]
             Crossfade(
                 targetState = activeUri,
                 animationSpec = tween(durationMillis = 1_400),
                 label = "photoCrossfade"
             ) { uri ->
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
+                val imageRequest = remember(uri) {
+                    ImageRequest.Builder(context)
                         .data(uri)
                         .crossfade(true)
-                        .build(),
-                    contentDescription = "Slideshow photo",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = photoScale
-                            scaleY = photoScale
+                        .build()
+                }
+
+                if (settings.photoFitMode == PhotoFitMode.FIT_WITH_BLUR) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        // Background layer: cropped & heavily blurred to fill letterbox area with ambient color
+                        val blurModifier = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Modifier.blur(24.dp)
+                        } else {
+                            Modifier
                         }
-                )
+                        AsyncImage(
+                            model = imageRequest,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = bgPhotoScale
+                                    scaleY = bgPhotoScale
+                                }
+                                .then(blurModifier)
+                        )
+
+                        // Dark translucent scrim keeps blurred backdrop subtle on all API levels
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.50f))
+                        )
+
+                        // Foreground layer: completely uncropped centered photo so faces/heads are never clipped
+                        AsyncImage(
+                            model = imageRequest,
+                            contentDescription = "Slideshow photo",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .align(Alignment.Center)
+                        )
+                    }
+                } else {
+                    // Classic Fill Screen mode
+                    AsyncImage(
+                        model = imageRequest,
+                        contentDescription = "Slideshow photo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = bgPhotoScale - 0.04f
+                                scaleY = bgPhotoScale - 0.04f
+                            }
+                    )
+                }
             }
 
-            // Subtle dark scrim so ambient clock remains crisp over any photo
+            // Top soft scrim for settings icons
             Box(
                 modifier = Modifier
-                    .fillMaxSize()
+                    .fillMaxWidth()
+                    .height(100.dp)
+                    .align(Alignment.TopCenter)
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = 0.30f),
-                                Color.Black.copy(alpha = 0.18f),
-                                Color.Black.copy(alpha = 0.62f)
+                                Color.Black.copy(alpha = 0.42f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+
+            // Bottom dark gradient scrim behind clock/date (left) and status badge (right)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                Color.Black.copy(alpha = 0.46f),
+                                Color.Black.copy(alpha = 0.78f)
                             )
                         )
                     )
             )
         } else {
-            // Minimal dark ambient gradient when no photo folder is configured
+            // Minimal dark ambient gradient when no photos are configured
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -171,8 +238,7 @@ fun IdleScreen(
             )
         }
 
-        // Ambient clock & date overlay (bottom-left or center depending on whether photos exist)
-        val hasPhotos = folderInfo.photoUris.isNotEmpty()
+        // Ambient clock & date overlay (bottom-left over photos, centered when no photos)
         Column(
             modifier = Modifier
                 .align(if (hasPhotos) Alignment.BottomStart else Alignment.Center)
@@ -186,10 +252,10 @@ fun IdleScreen(
                     fontSize = if (hasPhotos) 76.sp else 104.sp,
                     fontWeight = FontWeight.ExtraLight,
                     letterSpacing = (-2.5).sp,
-                    color = Color.White.copy(alpha = 0.90f),
+                    color = Color.White.copy(alpha = 0.94f),
                     shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.7f),
-                        blurRadius = 18f
+                        color = Color.Black.copy(alpha = 0.85f),
+                        blurRadius = 22f
                     )
                 )
             )
@@ -199,10 +265,10 @@ fun IdleScreen(
                     fontSize = if (hasPhotos) 20.sp else 24.sp,
                     fontWeight = FontWeight.Normal,
                     letterSpacing = 0.5.sp,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = Color.White.copy(alpha = 0.82f),
                     shadow = Shadow(
-                        color = Color.Black.copy(alpha = 0.7f),
-                        blurRadius = 12f
+                        color = Color.Black.copy(alpha = 0.85f),
+                        blurRadius = 16f
                     )
                 )
             )
@@ -238,12 +304,12 @@ fun IdleScreen(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.28f))
+                    .background(Color.Black.copy(alpha = 0.34f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Videocam,
                     contentDescription = "Preview live camera",
-                    tint = Color.White.copy(alpha = 0.55f),
+                    tint = Color.White.copy(alpha = 0.65f),
                     modifier = Modifier.size(21.dp)
                 )
             }
@@ -253,31 +319,38 @@ fun IdleScreen(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.28f))
+                    .background(Color.Black.copy(alpha = 0.34f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Settings,
                     contentDescription = "Open settings",
-                    tint = Color.White.copy(alpha = 0.62f),
+                    tint = Color.White.copy(alpha = 0.72f),
                     modifier = Modifier.size(22.dp)
                 )
             }
         }
 
-        // Bottom-right subtle armed indicator when listening is active
+        // Bottom-right armed status badge with subtle dark pill backing for readability on bright photos
         if (permissions.notificationListenerGranted) {
-            Row(
+            Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 20.dp),
-                horizontalArrangement = Arrangement.End
+                    .padding(horizontal = 24.dp, vertical = 22.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.Black.copy(alpha = 0.42f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
                     text = "● Monitoring",
-                    color = MonitorColors.UnlockGreen.copy(alpha = 0.42f),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Medium
+                    style = TextStyle(
+                        color = MonitorColors.UnlockGreen.copy(alpha = 0.88f),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        shadow = Shadow(
+                            color = Color.Black.copy(alpha = 0.8f),
+                            blurRadius = 8f
+                        )
+                    )
                 )
             }
         }
