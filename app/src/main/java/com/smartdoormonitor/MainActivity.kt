@@ -193,6 +193,42 @@ private fun SmartDoorMonitorRoot(
     var cooldownRemaining by remember { mutableIntStateOf(0) }
     var testUnlockMessage by remember { mutableStateOf<String?>(null) }
     var testUnlockIsError by remember { mutableStateOf(false) }
+    var scheduleClockMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    var nightWakeOverrideActive by remember { mutableStateOf(false) }
+
+    // Periodically refresh clock so scheduled Night Mode toggles automatically across midnight/morning.
+    LaunchedEffect(Unit) {
+        while (true) {
+            scheduleClockMillis = System.currentTimeMillis()
+            delay(15_000L)
+        }
+    }
+
+    val isNightModeActive = remember(
+        scheduleClockMillis,
+        settings.nightModeEnabled,
+        settings.nightStartHour,
+        settings.nightStartMinute,
+        settings.nightEndHour,
+        settings.nightEndMinute
+    ) {
+        settings.isInNightMode(scheduleClockMillis)
+    }
+
+    // Automatically return to OLED blackout after 10 seconds when temporarily woken at night.
+    LaunchedEffect(nightWakeOverrideActive, uiState.mode) {
+        if (nightWakeOverrideActive && uiState.mode == AppMode.IDLE) {
+            delay(10_000L)
+            nightWakeOverrideActive = false
+        } else if (uiState.mode != AppMode.IDLE) {
+            nightWakeOverrideActive = false
+        }
+    }
+
+    val isNightBlackout = uiState.mode == AppMode.IDLE &&
+        isNightModeActive &&
+        settings.nightScreenOffEnabled &&
+        !nightWakeOverrideActive
 
     // Apply user-configured orientation dynamically without recreating the activity
     LaunchedEffect(settings.screenOrientationMode) {
@@ -276,22 +312,43 @@ private fun SmartDoorMonitorRoot(
         )
     }
 
-    // Adjust screen brightness smoothly per active mode
-    LaunchedEffect(uiState.mode, settings.autoDimInIdle, settings.idleBrightness, settings.alertBrightness) {
+    // Adjust screen brightness smoothly per active mode and Night Mode schedule
+    LaunchedEffect(
+        uiState.mode,
+        isNightModeActive,
+        isNightBlackout,
+        nightWakeOverrideActive,
+        settings.autoDimInIdle,
+        settings.idleBrightness,
+        settings.alertBrightness,
+        settings.nightLiveBrightness
+    ) {
         when (uiState.mode) {
             AppMode.IDLE -> {
-                val target = if (settings.autoDimInIdle) {
-                    settings.idleBrightness.coerceIn(0.05f, 1.0f)
-                } else {
-                    WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                val target = when {
+                    isNightBlackout -> 0.01f
+                    isNightModeActive && nightWakeOverrideActive -> 0.25f
+                    isNightModeActive -> settings.idleBrightness.coerceAtMost(0.08f)
+                    settings.autoDimInIdle -> settings.idleBrightness.coerceIn(0.05f, 1.0f)
+                    else -> WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
                 }
                 onApplyBrightness(target)
             }
             AppMode.LIVE_ALERT -> {
-                onApplyBrightness(settings.alertBrightness.coerceIn(0.25f, 1.0f))
+                val target = if (isNightModeActive) {
+                    settings.nightLiveBrightness.coerceIn(0.05f, 1.0f)
+                } else {
+                    settings.alertBrightness.coerceIn(0.25f, 1.0f)
+                }
+                onApplyBrightness(target)
             }
             AppMode.SETTINGS -> {
-                onApplyBrightness(settings.alertBrightness.coerceAtLeast(0.65f))
+                val target = if (isNightModeActive) {
+                    settings.nightLiveBrightness.coerceIn(0.25f, 0.70f)
+                } else {
+                    settings.alertBrightness.coerceAtLeast(0.65f)
+                }
+                onApplyBrightness(target)
             }
         }
     }
@@ -408,7 +465,10 @@ private fun SmartDoorMonitorRoot(
                 settings = settings,
                 folderInfo = folderInfo,
                 permissions = permissions,
+                isNightBlackout = isNightBlackout,
+                onWakeFromBlackout = { nightWakeOverrideActive = true },
                 onOpenSettings = {
+                    nightWakeOverrideActive = false
                     testUnlockMessage = null
                     container.appStateManager.openSettings()
                 },

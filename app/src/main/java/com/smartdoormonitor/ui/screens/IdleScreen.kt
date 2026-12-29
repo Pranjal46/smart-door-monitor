@@ -8,6 +8,8 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -71,9 +73,26 @@ fun IdleScreen(
     settings: AppSettings,
     folderInfo: SlideshowFolderInfo,
     permissions: PermissionStatus,
+    isNightBlackout: Boolean,
+    onWakeFromBlackout: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLivePreview: () -> Unit
 ) {
+    if (isNightBlackout) {
+        val interactionSource = remember { MutableInteractionSource() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MonitorColors.PureBlack)
+                .clickable(
+                    interactionSource = interactionSource,
+                    indication = null,
+                    onClick = onWakeFromBlackout
+                )
+        )
+        return
+    }
+
     val context = LocalContext.current
     var currentTimeMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var photoIndex by remember(folderInfo.photoUris) { mutableIntStateOf(0) }

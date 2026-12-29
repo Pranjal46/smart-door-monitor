@@ -1,5 +1,8 @@
 package com.smartdoormonitor.data
 
+import java.util.Calendar
+import java.util.Locale
+
 enum class UnlockMode(val label: String) {
     ACCESSIBILITY("Accessibility (HomeMate Smart)"),
     WEBHOOK("HTTP Webhook");
@@ -53,6 +56,7 @@ data class AppSettings(
     val selectedVoiceName: String = "",
     val voiceSpeechRate: Float = DEFAULT_VOICE_SPEECH_RATE,
     val voicePitch: Float = DEFAULT_VOICE_PITCH,
+    val muteMicRestartBeep: Boolean = true,
     val unlockMode: UnlockMode = UnlockMode.ACCESSIBILITY,
     val homeMatePackageName: String = DEFAULT_HOMEMATE_PACKAGE,
     val homeMateButtonText: String = DEFAULT_HOMEMATE_BUTTON_TEXT,
@@ -70,10 +74,35 @@ data class AppSettings(
     val autoDimInIdle: Boolean = true,
     val muteStreamAudio: Boolean = false,
     val autoExtendOnMotion: Boolean = true,
-    val maxLiveExtendCapSeconds: Int = DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS
+    val maxLiveExtendCapSeconds: Int = DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS,
+    val nightModeEnabled: Boolean = true,
+    val nightStartHour: Int = DEFAULT_NIGHT_START_HOUR,
+    val nightStartMinute: Int = DEFAULT_NIGHT_START_MINUTE,
+    val nightEndHour: Int = DEFAULT_NIGHT_END_HOUR,
+    val nightEndMinute: Int = DEFAULT_NIGHT_END_MINUTE,
+    val nightVoiceVolumePercent: Int = DEFAULT_NIGHT_VOICE_VOLUME_PERCENT,
+    val nightScreenOffEnabled: Boolean = true,
+    val nightLiveBrightness: Float = DEFAULT_NIGHT_LIVE_BRIGHTNESS
 ) {
     fun parsedTriggerKeywords(): List<String> = parseKeywords(triggerKeywords)
     fun parsedVoiceKeywords(): List<String> = parseKeywords(voiceTriggerKeywords)
+
+    /**
+     * Checks whether [nowMillis] falls inside the scheduled Night Mode window,
+     * properly handling overnight ranges that cross midnight (e.g., 23:00 to 06:00).
+     */
+    fun isInNightMode(nowMillis: Long = System.currentTimeMillis()): Boolean {
+        if (!nightModeEnabled) return false
+        val cal = Calendar.getInstance().apply { timeInMillis = nowMillis }
+        val currentMinutes = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+        val startMinutes = nightStartHour.coerceIn(0, 23) * 60 + nightStartMinute.coerceIn(0, 59)
+        val endMinutes = nightEndHour.coerceIn(0, 23) * 60 + nightEndMinute.coerceIn(0, 59)
+        return when {
+            startMinutes == endMinutes -> false
+            startMinutes < endMinutes -> currentMinutes in startMinutes until endMinutes
+            else -> currentMinutes >= startMinutes || currentMinutes < endMinutes
+        }
+    }
 
     companion object {
         const val DEFAULT_RTSP_URL = "rtsp://pranjal:YOUR_PASSWORD@192.168.1.12:554/stream2"
@@ -96,10 +125,19 @@ data class AppSettings(
         const val DEFAULT_SLIDESHOW_INTERVAL_SECONDS = 15
         const val DEFAULT_IDLE_BRIGHTNESS = 0.15f
         const val DEFAULT_ALERT_BRIGHTNESS = 1.0f
+        const val DEFAULT_NIGHT_START_HOUR = 23
+        const val DEFAULT_NIGHT_START_MINUTE = 0
+        const val DEFAULT_NIGHT_END_HOUR = 6
+        const val DEFAULT_NIGHT_END_MINUTE = 0
+        const val DEFAULT_NIGHT_VOICE_VOLUME_PERCENT = 25
+        const val DEFAULT_NIGHT_LIVE_BRIGHTNESS = 0.20f
 
         fun parseKeywords(raw: String): List<String> =
             raw.split(',', '\n', ';')
                 .map { it.trim().lowercase() }
                 .filter { it.isNotEmpty() }
+
+        fun formatTime24(hour: Int, minute: Int): String =
+            String.format(Locale.US, "%02d:%02d", hour.coerceIn(0, 23), minute.coerceIn(0, 59))
     }
 }

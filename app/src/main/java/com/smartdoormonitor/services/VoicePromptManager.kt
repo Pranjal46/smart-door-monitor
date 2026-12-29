@@ -25,6 +25,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import java.util.UUID
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 data class TtsVoiceOption(
     val name: String,
@@ -43,6 +44,8 @@ class VoicePromptManager(
     private val onMutePlayerRequested: (Boolean) -> Unit
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady = false
     private var pendingSpeechTask: (() -> Unit)? = null
@@ -51,12 +54,19 @@ class VoicePromptManager(
     private var listenDeadlineMs = 0L
     private var lastDisplayedRemainingSec = -1
     private var currentListenIntent: Intent? = null
+    private var currentMuteMicBeep = true
     private var listenDeadlineRunnable: Runnable? = null
     private var restartListenRunnable: Runnable? = null
+    private var startAfterMuteRunnable: Runnable? = null
     private var countdownRunnable: Runnable? = null
     private var onUnlockCallback: (() -> Unit)? = null
     private var currentKeywords: List<String> = emptyList()
     private var cachedVoiceObjects: Map<String, Voice> = emptyMap()
+
+    // Saved audio state so mic beep muting and Night Mode TTS volume always restore cleanly.
+    private var streamsMutedForMic = false
+    private val mutedStreamsWeChanged = mutableListOf<Int>()
+    private var savedMusicVolumeForNightTts: Int? = null
 
     private val _availableVoices = MutableStateFlow<List<TtsVoiceOption>>(emptyList())
     val availableVoices: StateFlow<List<TtsVoiceOption>> = _availableVoices.asStateFlow()
@@ -166,12 +176,31 @@ class VoicePromptManager(
             val runPreview = {
                 val engine = ttsEngine
                 if (engine != null && ttsReady) {
+                    restoreMicChimeStreams()
+                    applyNightTtsVolumeIfNeeded(settings)
                     applyVoiceConfig(engine, settings)
-                    engine.setOnUtteranceProgressListener(null)
+
+                    val utteranceId = "preview_${UUID.randomUUID()}"
+                    engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                        override fun onStart(id: String?) {}
+                        override fun onDone(id: String?) {
+                            if (id == utteranceId) mainHandler.post { restoreNightTtsVolume() }
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun onError(id: String?) {
+                            if (id == utteranceId) mainHandler.post { restoreNightTtsVolume() }
+                        }
+                        override fun onError(id: String?, errorCode: Int) {
+                            if (id == utteranceId) mainHandler.post { restoreNightTtsVolume() }
+                        }
+                    })
                     val params = Bundle().apply {
                         putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
                     }
-                    engine.speak(promptText, TextToSpeech.QUEUE_FLUSH, params, "preview_${UUID.randomUUID()}")
+                    val queued = engine.speak(promptText, TextToSpeech.QUEUE_FLUSH, params, utteranceId)
+                    if (queued != TextToSpeech.SUCCESS) {
+                        restoreNightTtsVolume()
+                    }
                 }
             }
 
@@ -204,6 +233,7 @@ class VoicePromptManager(
 
             activeFlow = true
             currentKeywords = settings.parsedVoiceKeywords()
+            currentMuteMicBeep = settings.muteMicRestartBeep
             onUnlockCallback = onUnlockMatched
 
             val promptText = settings.voicePromptText.trim()
@@ -213,7 +243,12 @@ class VoicePromptManager(
             onStatusChanged(VoiceUiState.SPEAKING_PROMPT, promptText)
             onMutePlayerRequested(true)
 
+            // Ensure mic-beep mute is NOT active while speaking the unlock prompt itself.
+            restoreMicChimeStreams()
+            applyNightTtsVolumeIfNeeded(settings)
+
             speakText(promptText, settings) {
+                restoreNightTtsVolume()
                 if (!activeFlow) return@speakText
                 beginListeningWindow(timeoutMs)
             }
@@ -224,12 +259,31 @@ class VoicePromptManager(
         mainHandler.post {
             val engine = ttsEngine
             if (engine != null && ttsReady) {
+                restoreMicChimeStreams()
+                applyNightTtsVolumeIfNeeded(settings)
                 applyVoiceConfig(engine, settings)
+
+                val utteranceId = "confirm_${UUID.randomUUID()}"
+                engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(id: String?) {}
+                    override fun onDone(id: String?) {
+                        if (id == utteranceId) mainHandler.post { restoreNightTtsVolume() }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(id: String?) {
+                        if (id == utteranceId) mainHandler.post { restoreNightTtsVolume() }
+                    }
+                    override fun onError(id: String?, errorCode: Int) {
+                        if (id == utteranceId) mainHandler.post { restoreNightTtsVolume() }
+                    }
+                })
                 val bundle = Bundle().apply {
                     putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
                 }
-                engine.setOnUtteranceProgressListener(null)
-                engine.speak(text, TextToSpeech.QUEUE_FLUSH, bundle, "confirm_${UUID.randomUUID()}")
+                val queued = engine.speak(text, TextToSpeech.QUEUE_FLUSH, bundle, utteranceId)
+                if (queued != TextToSpeech.SUCCESS) {
+                    restoreNightTtsVolume()
+                }
             }
         }
     }
@@ -245,6 +299,8 @@ class VoicePromptManager(
             clearAllTimers()
             runCatching { ttsEngine?.stop() }
             destroyRecognizer()
+            restoreMicChimeStreams()
+            restoreNightTtsVolume()
             onMutePlayerRequested(false)
         }
     }
@@ -252,12 +308,82 @@ class VoicePromptManager(
     fun release() {
         cancel()
         mainHandler.post {
+            restoreMicChimeStreams()
+            restoreNightTtsVolume()
             runCatching { ttsEngine?.shutdown() }
             ttsEngine = null
             ttsReady = false
             cachedVoiceObjects = emptyMap()
             _availableVoices.value = emptyList()
         }
+    }
+
+    private fun applyNightTtsVolumeIfNeeded(settings: AppSettings) {
+        val am = audioManager ?: return
+        if (!settings.isInNightMode()) return
+        if (savedMusicVolumeForNightTts == null) {
+            savedMusicVolumeForNightTts = runCatching {
+                am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            }.getOrNull()
+        }
+        val maxVol = runCatching { am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) }.getOrNull() ?: return
+        val targetVol = ((settings.nightVoiceVolumePercent.coerceIn(0, 100) / 100f) * maxVol)
+            .roundToInt()
+            .coerceIn(0, maxVol)
+        runCatching {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+        }
+    }
+
+    private fun restoreNightTtsVolume() {
+        val saved = savedMusicVolumeForNightTts ?: return
+        savedMusicVolumeForNightTts = null
+        val am = audioManager ?: return
+        runCatching {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, saved, 0)
+        }
+    }
+
+    /**
+     * Temporarily mutes streams that carry Android SpeechRecognizer start/stop chimes.
+     * Guarded so repeated restarts never lose the original unmuted stream states.
+     */
+    private fun muteMicChimeStreamsIfNeeded() {
+        if (!currentMuteMicBeep || streamsMutedForMic) return
+        val am = audioManager ?: return
+        mutedStreamsWeChanged.clear()
+        val streams = listOf(
+            AudioManager.STREAM_MUSIC,
+            AudioManager.STREAM_NOTIFICATION,
+            AudioManager.STREAM_SYSTEM
+        )
+        for (stream in streams) {
+            val alreadyMuted = runCatching { am.isStreamMute(stream) }.getOrDefault(false)
+            if (!alreadyMuted) {
+                val ok = runCatching {
+                    am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0)
+                    true
+                }.getOrDefault(false)
+                if (ok) {
+                    mutedStreamsWeChanged.add(stream)
+                }
+            }
+        }
+        streamsMutedForMic = true
+    }
+
+    private fun restoreMicChimeStreams() {
+        if (!streamsMutedForMic) return
+        val am = audioManager
+        if (am != null) {
+            for (stream in mutedStreamsWeChanged) {
+                runCatching {
+                    am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0)
+                }
+            }
+        }
+        mutedStreamsWeChanged.clear()
+        streamsMutedForMic = false
     }
 
     private fun applyVoiceConfig(engine: TextToSpeech, settings: AppSettings) {
@@ -344,7 +470,7 @@ class VoicePromptManager(
     /**
      * Starts a total monotonic listening window (`listenDeadlineMs`) that automatically restarts
      * Android's SpeechRecognizer whenever Google cuts off early with ERROR_NO_MATCH,
-     * ERROR_SPEECH_TIMEOUT, or non-matching results.
+     * ERROR_SPEECH_TIMEOUT, or non-matching results, keeping start/stop chimes muted when enabled.
      */
     private fun beginListeningWindow(timeoutMs: Long) {
         clearAllTimers()
@@ -359,6 +485,7 @@ class VoicePromptManager(
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
             putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 800L)
         }
@@ -407,66 +534,86 @@ class VoicePromptManager(
         val listenIntent = currentListenIntent ?: return
         destroyRecognizer()
 
-        val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
-        if (sr == null) {
-            scheduleRestartListening(RESTART_DELAY_MS)
-            return
-        }
-        recognizer = sr
+        // Mute chime streams first, then pause briefly so AudioFlinger applies mute before startListening().
+        val wasAlreadyMuted = streamsMutedForMic
+        muteMicChimeStreamsIfNeeded()
+        val preStartDelayMs = if (currentMuteMicBeep && !wasAlreadyMuted) MUTE_SETTLE_DELAY_MS else 0L
 
-        sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {}
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
+        startAfterMuteRunnable?.let { mainHandler.removeCallbacks(it) }
+        val launchRunnable = Runnable {
+            if (!activeFlow) return@Runnable
+            if (SystemClock.elapsedRealtime() >= listenDeadlineMs) {
+                finishFlow(VoiceUiState.TIMED_OUT, "")
+                return@Runnable
+            }
 
-            override fun onError(error: Int) {
-                if (!activeFlow) return
-                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                    finishFlow(VoiceUiState.ERROR, "Microphone permission missing")
-                    return
-                }
+            val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
+            if (sr == null) {
+                scheduleRestartListening(RESTART_DELAY_MS)
+                return@Runnable
+            }
+            recognizer = sr
 
-                // Keep the listening window alive across early SpeechRecognizer cutoffs (6, 7, 8, etc.)
-                if (SystemClock.elapsedRealtime() < listenDeadlineMs) {
-                    val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
-                        BUSY_RESTART_DELAY_MS
-                    } else {
-                        RESTART_DELAY_MS
+            sr.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+
+                override fun onError(error: Int) {
+                    if (!activeFlow) return
+                    if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                        finishFlow(VoiceUiState.ERROR, "Microphone permission missing")
+                        return
                     }
-                    scheduleRestartListening(delay)
+
+                    // Keep the listening window alive across early SpeechRecognizer cutoffs (6, 7, 8, etc.)
+                    if (SystemClock.elapsedRealtime() < listenDeadlineMs) {
+                        val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                            BUSY_RESTART_DELAY_MS
+                        } else {
+                            RESTART_DELAY_MS
+                        }
+                        scheduleRestartListening(delay)
+                    } else {
+                        finishFlow(VoiceUiState.TIMED_OUT, "")
+                    }
+                }
+
+                override fun onResults(results: Bundle?) {
+                    if (!activeFlow) return
+                    val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        .orEmpty()
+                    evaluateCandidates(candidates, isFinal = true)
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) {
+                    if (!activeFlow) return
+                    val candidates =
+                        partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                            .orEmpty()
+                    evaluateCandidates(candidates, isFinal = false)
+                }
+
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+            })
+
+            runCatching {
+                sr.startListening(listenIntent)
+            }.onFailure {
+                if (activeFlow && SystemClock.elapsedRealtime() < listenDeadlineMs) {
+                    scheduleRestartListening(BUSY_RESTART_DELAY_MS)
                 } else {
-                    finishFlow(VoiceUiState.TIMED_OUT, "")
+                    finishFlow(VoiceUiState.ERROR, "Voice listener failed")
                 }
             }
-
-            override fun onResults(results: Bundle?) {
-                if (!activeFlow) return
-                val candidates = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    .orEmpty()
-                evaluateCandidates(candidates, isFinal = true)
-            }
-
-            override fun onPartialResults(partialResults: Bundle?) {
-                if (!activeFlow) return
-                val candidates =
-                    partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                        .orEmpty()
-                evaluateCandidates(candidates, isFinal = false)
-            }
-
-            override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-
-        runCatching {
-            sr.startListening(listenIntent)
-        }.onFailure {
-            if (activeFlow && SystemClock.elapsedRealtime() < listenDeadlineMs) {
-                scheduleRestartListening(BUSY_RESTART_DELAY_MS)
-            } else {
-                finishFlow(VoiceUiState.ERROR, "Voice listener failed")
-            }
+        }
+        startAfterMuteRunnable = launchRunnable
+        if (preStartDelayMs > 0L) {
+            mainHandler.postDelayed(launchRunnable, preStartDelayMs)
+        } else {
+            launchRunnable.run()
         }
     }
 
@@ -532,6 +679,8 @@ class VoicePromptManager(
         onUnlockCallback = null
         clearAllTimers()
         destroyRecognizer()
+        restoreMicChimeStreams()
+        restoreNightTtsVolume()
         onMutePlayerRequested(false)
         onStatusChanged(state, detail)
     }
@@ -541,6 +690,8 @@ class VoicePromptManager(
         listenDeadlineRunnable = null
         restartListenRunnable?.let { mainHandler.removeCallbacks(it) }
         restartListenRunnable = null
+        startAfterMuteRunnable?.let { mainHandler.removeCallbacks(it) }
+        startAfterMuteRunnable = null
         countdownRunnable?.let { mainHandler.removeCallbacks(it) }
         countdownRunnable = null
     }
@@ -645,6 +796,7 @@ class VoicePromptManager(
     companion object {
         private const val RESTART_DELAY_MS = 200L
         private const val BUSY_RESTART_DELAY_MS = 300L
+        private const val MUTE_SETTLE_DELAY_MS = 80L
         private const val COUNTDOWN_POLL_MS = 250L
         private val DENY_KEYWORDS = listOf("no", "nope", "cancel", "close", "nahi", "nahin", "mat", "stop")
     }

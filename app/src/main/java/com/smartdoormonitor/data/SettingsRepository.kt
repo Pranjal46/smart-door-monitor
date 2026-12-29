@@ -34,6 +34,7 @@ class SettingsRepository(private val context: Context) {
         val VOICE_SELECTED_NAME = stringPreferencesKey("voice_selected_name")
         val VOICE_SPEECH_RATE = floatPreferencesKey("voice_speech_rate")
         val VOICE_PITCH = floatPreferencesKey("voice_pitch")
+        val MUTE_MIC_RESTART_BEEP = booleanPreferencesKey("mute_mic_restart_beep")
         val UNLOCK_MODE = stringPreferencesKey("unlock_mode")
         val HOMEMATE_PACKAGE = stringPreferencesKey("homemate_package")
         val HOMEMATE_BUTTON_TEXT = stringPreferencesKey("homemate_button_text")
@@ -52,6 +53,14 @@ class SettingsRepository(private val context: Context) {
         val MUTE_STREAM_AUDIO = booleanPreferencesKey("mute_stream_audio")
         val AUTO_EXTEND_ON_MOTION = booleanPreferencesKey("auto_extend_on_motion")
         val MAX_LIVE_EXTEND_CAP_SEC = intPreferencesKey("max_live_extend_cap_sec")
+        val NIGHT_MODE_ENABLED = booleanPreferencesKey("night_mode_enabled")
+        val NIGHT_START_HOUR = intPreferencesKey("night_start_hour")
+        val NIGHT_START_MINUTE = intPreferencesKey("night_start_minute")
+        val NIGHT_END_HOUR = intPreferencesKey("night_end_hour")
+        val NIGHT_END_MINUTE = intPreferencesKey("night_end_minute")
+        val NIGHT_VOICE_VOLUME_PCT = intPreferencesKey("night_voice_volume_pct")
+        val NIGHT_SCREEN_OFF_ENABLED = booleanPreferencesKey("night_screen_off_enabled")
+        val NIGHT_LIVE_BRIGHTNESS = floatPreferencesKey("night_live_brightness")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data
@@ -80,6 +89,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.VOICE_SELECTED_NAME] = updated.selectedVoiceName.trim()
             prefs[Keys.VOICE_SPEECH_RATE] = updated.voiceSpeechRate.coerceIn(0.7f, 1.3f)
             prefs[Keys.VOICE_PITCH] = updated.voicePitch.coerceIn(0.7f, 1.3f)
+            prefs[Keys.MUTE_MIC_RESTART_BEEP] = updated.muteMicRestartBeep
             prefs[Keys.UNLOCK_MODE] = updated.unlockMode.name
             prefs[Keys.HOMEMATE_PACKAGE] = updated.homeMatePackageName.trim()
             prefs[Keys.HOMEMATE_BUTTON_TEXT] = updated.homeMateButtonText
@@ -98,6 +108,14 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.MUTE_STREAM_AUDIO] = updated.muteStreamAudio
             prefs[Keys.AUTO_EXTEND_ON_MOTION] = updated.autoExtendOnMotion
             prefs[Keys.MAX_LIVE_EXTEND_CAP_SEC] = updated.maxLiveExtendCapSeconds.coerceIn(60, 300)
+            prefs[Keys.NIGHT_MODE_ENABLED] = updated.nightModeEnabled
+            prefs[Keys.NIGHT_START_HOUR] = updated.nightStartHour.coerceIn(0, 23)
+            prefs[Keys.NIGHT_START_MINUTE] = updated.nightStartMinute.coerceIn(0, 59)
+            prefs[Keys.NIGHT_END_HOUR] = updated.nightEndHour.coerceIn(0, 23)
+            prefs[Keys.NIGHT_END_MINUTE] = updated.nightEndMinute.coerceIn(0, 59)
+            prefs[Keys.NIGHT_VOICE_VOLUME_PCT] = updated.nightVoiceVolumePercent.coerceIn(0, 100)
+            prefs[Keys.NIGHT_SCREEN_OFF_ENABLED] = updated.nightScreenOffEnabled
+            prefs[Keys.NIGHT_LIVE_BRIGHTNESS] = updated.nightLiveBrightness.coerceIn(0.05f, 1.0f)
         }
     }
 
@@ -113,6 +131,7 @@ class SettingsRepository(private val context: Context) {
         selectedVoiceName = this[Keys.VOICE_SELECTED_NAME] ?: "",
         voiceSpeechRate = (this[Keys.VOICE_SPEECH_RATE] ?: AppSettings.DEFAULT_VOICE_SPEECH_RATE).coerceIn(0.7f, 1.3f),
         voicePitch = (this[Keys.VOICE_PITCH] ?: AppSettings.DEFAULT_VOICE_PITCH).coerceIn(0.7f, 1.3f),
+        muteMicRestartBeep = this[Keys.MUTE_MIC_RESTART_BEEP] ?: true,
         unlockMode = UnlockMode.fromName(this[Keys.UNLOCK_MODE]),
         homeMatePackageName = this[Keys.HOMEMATE_PACKAGE] ?: AppSettings.DEFAULT_HOMEMATE_PACKAGE,
         homeMateButtonText = this[Keys.HOMEMATE_BUTTON_TEXT] ?: AppSettings.DEFAULT_HOMEMATE_BUTTON_TEXT,
@@ -130,6 +149,14 @@ class SettingsRepository(private val context: Context) {
         autoDimInIdle = this[Keys.AUTO_DIM_IDLE] ?: true,
         muteStreamAudio = this[Keys.MUTE_STREAM_AUDIO] ?: false,
         autoExtendOnMotion = this[Keys.AUTO_EXTEND_ON_MOTION] ?: true,
-        maxLiveExtendCapSeconds = (this[Keys.MAX_LIVE_EXTEND_CAP_SEC] ?: AppSettings.DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS).coerceIn(60, 300)
+        maxLiveExtendCapSeconds = (this[Keys.MAX_LIVE_EXTEND_CAP_SEC] ?: AppSettings.DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS).coerceIn(60, 300),
+        nightModeEnabled = this[Keys.NIGHT_MODE_ENABLED] ?: true,
+        nightStartHour = (this[Keys.NIGHT_START_HOUR] ?: AppSettings.DEFAULT_NIGHT_START_HOUR).coerceIn(0, 23),
+        nightStartMinute = (this[Keys.NIGHT_START_MINUTE] ?: AppSettings.DEFAULT_NIGHT_START_MINUTE).coerceIn(0, 59),
+        nightEndHour = (this[Keys.NIGHT_END_HOUR] ?: AppSettings.DEFAULT_NIGHT_END_HOUR).coerceIn(0, 23),
+        nightEndMinute = (this[Keys.NIGHT_END_MINUTE] ?: AppSettings.DEFAULT_NIGHT_END_MINUTE).coerceIn(0, 59),
+        nightVoiceVolumePercent = (this[Keys.NIGHT_VOICE_VOLUME_PCT] ?: AppSettings.DEFAULT_NIGHT_VOICE_VOLUME_PERCENT).coerceIn(0, 100),
+        nightScreenOffEnabled = this[Keys.NIGHT_SCREEN_OFF_ENABLED] ?: true,
+        nightLiveBrightness = (this[Keys.NIGHT_LIVE_BRIGHTNESS] ?: AppSettings.DEFAULT_NIGHT_LIVE_BRIGHTNESS).coerceIn(0.05f, 1.0f)
     )
 }

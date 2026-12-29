@@ -1,5 +1,7 @@
 package com.smartdoormonitor.ui.screens
 
+import android.app.TimePickerDialog
+import android.text.format.DateFormat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ArrowDropDown
+import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -37,6 +40,7 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Visibility
@@ -64,6 +68,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -611,6 +616,15 @@ fun SettingsScreen(
                         }
                     }
 
+                    ToggleRow(
+                        title = "Mute Mic Restart Beep",
+                        subtitle = "Silences start/stop chimes between recognition restarts (keeps TTS prompt audible)",
+                        checked = settings.muteMicRestartBeep,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(muteMicRestartBeep = checked) }
+                        }
+                    )
+
                     OutlinedButton(
                         onClick = onTestVoicePrompt,
                         modifier = Modifier.fillMaxWidth()
@@ -1016,6 +1030,121 @@ fun SettingsScreen(
                             onUpdateSettings { it.copy(alertBrightness = v.coerceIn(0.25f, 1.0f)) }
                         }
                     )
+                }
+            }
+
+            // 7. Night Mode Schedule
+            item {
+                val context = LocalContext.current
+                val use24Hour = remember(context) { DateFormat.is24HourFormat(context) }
+                val isNightNow = settings.isInNightMode()
+
+                SettingsCard(
+                    title = "Night Mode Schedule",
+                    icon = Icons.Rounded.Bedtime
+                ) {
+                    ToggleRow(
+                        title = "Enable Night Mode",
+                        subtitle = when {
+                            !settings.nightModeEnabled -> "Quiet hours disabled"
+                            isNightNow -> "Active now (${AppSettings.formatTime24(settings.nightStartHour, settings.nightStartMinute)} – ${AppSettings.formatTime24(settings.nightEndHour, settings.nightEndMinute)})"
+                            else -> "Scheduled (${AppSettings.formatTime24(settings.nightStartHour, settings.nightStartMinute)} – ${AppSettings.formatTime24(settings.nightEndHour, settings.nightEndMinute)})"
+                        },
+                        checked = settings.nightModeEnabled,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(nightModeEnabled = checked) }
+                        }
+                    )
+
+                    if (settings.nightModeEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hour, minute ->
+                                            onUpdateSettings {
+                                                it.copy(nightStartHour = hour, nightStartMinute = minute)
+                                            }
+                                        },
+                                        settings.nightStartHour,
+                                        settings.nightStartMinute,
+                                        use24Hour
+                                    ).show()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Start: ${AppSettings.formatTime24(settings.nightStartHour, settings.nightStartMinute)}")
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    TimePickerDialog(
+                                        context,
+                                        { _, hour, minute ->
+                                            onUpdateSettings {
+                                                it.copy(nightEndHour = hour, nightEndMinute = minute)
+                                            }
+                                        },
+                                        settings.nightEndHour,
+                                        settings.nightEndMinute,
+                                        use24Hour
+                                    ).show()
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Schedule,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("End: ${AppSettings.formatTime24(settings.nightEndHour, settings.nightEndMinute)}")
+                            }
+                        }
+
+                        SliderSetting(
+                            label = "Night Volume (TTS Prompt)",
+                            valueText = "${settings.nightVoiceVolumePercent}%",
+                            value = settings.nightVoiceVolumePercent.toFloat(),
+                            valueRange = 0f..100f,
+                            steps = 19,
+                            onValueChange = { v ->
+                                val snapped = ((v / 5f).roundToInt() * 5).coerceIn(0, 100)
+                                onUpdateSettings { it.copy(nightVoiceVolumePercent = snapped) }
+                            }
+                        )
+
+                        ToggleRow(
+                            title = "Night Screen Off (OLED Blackout)",
+                            subtitle = "Pure #000000 idle screen at minimum brightness; tap anywhere to wake briefly",
+                            checked = settings.nightScreenOffEnabled,
+                            onCheckedChange = { checked ->
+                                onUpdateSettings { it.copy(nightScreenOffEnabled = checked) }
+                            }
+                        )
+
+                        SliderSetting(
+                            label = "Night Live Brightness",
+                            valueText = "${(settings.nightLiveBrightness * 100).roundToInt()}%",
+                            value = settings.nightLiveBrightness,
+                            valueRange = 0.05f..1.0f,
+                            steps = 18,
+                            onValueChange = { v ->
+                                val snapped = ((v * 20f).roundToInt() / 20f).coerceIn(0.05f, 1.0f)
+                                onUpdateSettings { it.copy(nightLiveBrightness = snapped) }
+                            }
+                        )
+                    }
                 }
             }
 
