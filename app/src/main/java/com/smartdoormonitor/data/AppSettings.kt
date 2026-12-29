@@ -82,7 +82,8 @@ data class AppSettings(
     val nightEndMinute: Int = DEFAULT_NIGHT_END_MINUTE,
     val nightVoiceVolumePercent: Int = DEFAULT_NIGHT_VOICE_VOLUME_PERCENT,
     val nightScreenOffEnabled: Boolean = true,
-    val nightLiveBrightness: Float = DEFAULT_NIGHT_LIVE_BRIGHTNESS
+    val nightLiveBrightness: Float = DEFAULT_NIGHT_LIVE_BRIGHTNESS,
+    val autoClearTriggerNotifications: Boolean = true
 ) {
     fun parsedTriggerKeywords(): List<String> = parseKeywords(triggerKeywords)
     fun parsedVoiceKeywords(): List<String> = parseKeywords(voiceTriggerKeywords)

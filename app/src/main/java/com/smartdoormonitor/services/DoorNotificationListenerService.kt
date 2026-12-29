@@ -22,6 +22,7 @@ class DoorNotificationListenerService : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         Log.i(TAG, "Notification listener ready")
+        clearStaleTriggerNotifications()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -53,6 +54,9 @@ class DoorNotificationListenerService : NotificationListenerService() {
 
             val now = SystemClock.elapsedRealtime()
             if (item.key == previousKey && (now - previousEventTime) < DUPLICATE_GUARD_MS) {
+                if (settings.autoClearTriggerNotifications) {
+                    safelyCancelNotification(item.key)
+                }
                 return@launch
             }
             previousKey = item.key
@@ -76,6 +80,49 @@ class DoorNotificationListenerService : NotificationListenerService() {
             if (!currentlyLive) {
                 ScreenWakeHelper.bringMonitorToFront(this@DoorNotificationListenerService, source)
             }
+
+            // Immediately dismiss handled Tapo notification so alerts don't pile up on the kiosk.
+            if (settings.autoClearTriggerNotifications) {
+                safelyCancelNotification(item.key)
+            }
+        }
+    }
+
+    private fun clearStaleTriggerNotifications() {
+        val container = (application as? SmartDoorApplication)?.container ?: return
+        workerScope.launch {
+            val settings = runCatching {
+                container.settingsRepository.getCurrentSettings()
+            }.getOrNull() ?: return@launch
+
+            if (!settings.autoClearTriggerNotifications) return@launch
+            val configuredPkg = settings.triggerPackageName.trim()
+            if (configuredPkg.isEmpty()) return@launch
+
+            val active = try {
+                activeNotifications
+            } catch (e: Exception) {
+                Log.w(TAG, "Unable to read active notifications: ${e.localizedMessage}")
+                return@launch
+            } ?: return@launch
+
+            for (sbn in active) {
+                if (sbn.packageName.equals(configuredPkg, ignoreCase = true)) {
+                    val isOngoing = ((sbn.notification?.flags ?: 0) and Notification.FLAG_ONGOING_EVENT) != 0
+                    if (!isOngoing) {
+                        safelyCancelNotification(sbn.key)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun safelyCancelNotification(key: String?) {
+        if (key.isNullOrBlank()) return
+        try {
+            cancelNotification(key)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to cancel notification $key: ${e.localizedMessage}")
         }
     }
 

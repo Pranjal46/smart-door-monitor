@@ -61,6 +61,7 @@ class SettingsRepository(private val context: Context) {
         val NIGHT_VOICE_VOLUME_PCT = intPreferencesKey("night_voice_volume_pct")
         val NIGHT_SCREEN_OFF_ENABLED = booleanPreferencesKey("night_screen_off_enabled")
         val NIGHT_LIVE_BRIGHTNESS = floatPreferencesKey("night_live_brightness")
+        val AUTO_CLEAR_TRIGGER_NOTIFICATIONS = booleanPreferencesKey("auto_clear_trigger_notifications")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data
@@ -116,6 +117,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.NIGHT_VOICE_VOLUME_PCT] = updated.nightVoiceVolumePercent.coerceIn(0, 100)
             prefs[Keys.NIGHT_SCREEN_OFF_ENABLED] = updated.nightScreenOffEnabled
             prefs[Keys.NIGHT_LIVE_BRIGHTNESS] = updated.nightLiveBrightness.coerceIn(0.05f, 1.0f)
+            prefs[Keys.AUTO_CLEAR_TRIGGER_NOTIFICATIONS] = updated.autoClearTriggerNotifications
         }
     }
 
@@ -157,6 +159,7 @@ class SettingsRepository(private val context: Context) {
         nightEndMinute = (this[Keys.NIGHT_END_MINUTE] ?: AppSettings.DEFAULT_NIGHT_END_MINUTE).coerceIn(0, 59),
         nightVoiceVolumePercent = (this[Keys.NIGHT_VOICE_VOLUME_PCT] ?: AppSettings.DEFAULT_NIGHT_VOICE_VOLUME_PERCENT).coerceIn(0, 100),
         nightScreenOffEnabled = this[Keys.NIGHT_SCREEN_OFF_ENABLED] ?: true,
-        nightLiveBrightness = (this[Keys.NIGHT_LIVE_BRIGHTNESS] ?: AppSettings.DEFAULT_NIGHT_LIVE_BRIGHTNESS).coerceIn(0.05f, 1.0f)
+        nightLiveBrightness = (this[Keys.NIGHT_LIVE_BRIGHTNESS] ?: AppSettings.DEFAULT_NIGHT_LIVE_BRIGHTNESS).coerceIn(0.05f, 1.0f),
+        autoClearTriggerNotifications = this[Keys.AUTO_CLEAR_TRIGGER_NOTIFICATIONS] ?: true
     )
 }

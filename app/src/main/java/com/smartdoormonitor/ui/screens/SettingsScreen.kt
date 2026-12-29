@@ -448,6 +448,14 @@ fun SettingsScreen(
                             }
                         }
                     }
+                    ToggleRow(
+                        title = "Auto-Clear Tapo Notifications",
+                        subtitle = "Dismisses handled and stale trigger notifications so they don't pile up",
+                        checked = settings.autoClearTriggerNotifications,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(autoClearTriggerNotifications = checked) }
+                        }
+                    )
                 }
             }
 
