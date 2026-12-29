@@ -547,24 +547,32 @@ fun SettingsScreen(
                             onUpdateSettings { s -> s.copy(voiceTriggerKeywords = it) }
                         },
                         label = { Text("Unlock Keywords (comma-separated)") },
-                        placeholder = { Text("yes, open, unlock") },
+                        placeholder = { Text("yes, open, unlock, haan") },
                         enabled = settings.voicePromptEnabled,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    SliderSetting(
-                        label = "Listen Timeout",
-                        valueText = "${settings.voiceListenTimeoutSeconds}s",
-                        value = settings.voiceListenTimeoutSeconds.toFloat(),
-                        valueRange = 3f..15f,
-                        steps = 11,
-                        onValueChange = { v ->
-                            onUpdateSettings {
-                                it.copy(voiceListenTimeoutSeconds = v.roundToInt().coerceIn(3, 15))
-                            }
-                        }
+                    Text(
+                        text = "Listen Duration",
+                        color = MonitorColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
                     )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AppSettings.VOICE_LISTEN_DURATION_OPTIONS.forEach { seconds ->
+                            FilterChip(
+                                selected = settings.voiceListenTimeoutSeconds == seconds,
+                                onClick = {
+                                    onUpdateSettings { it.copy(voiceListenTimeoutSeconds = seconds) }
+                                },
+                                label = { Text("${seconds}s") }
+                            )
+                        }
+                    }
 
                     OutlinedButton(
                         onClick = onTestVoicePrompt,

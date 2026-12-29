@@ -10,6 +10,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -74,6 +75,7 @@ fun LiveCameraScreen(
     onToggleMute: () -> Unit,
     onRetryStream: () -> Unit,
     onUnlockDoor: () -> Unit,
+    onCancelVoicePrompt: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val targetProgress = if (uiState.totalDurationSeconds > 0) {
@@ -330,10 +332,11 @@ fun LiveCameraScreen(
                         pulse = true
                     )
                     VoiceUiState.LISTENING -> StatusBadge(
-                        label = "Listening… say \"Yes\" or \"Unlock\"",
+                        label = uiState.voiceDetail.ifBlank { "Listening…" },
                         dotColor = MonitorColors.UnlockGreen,
                         icon = Icons.Rounded.Mic,
-                        pulse = true
+                        pulse = true,
+                        modifier = Modifier.clickable(onClick = onCancelVoicePrompt)
                     )
                     VoiceUiState.CONFIRMED_UNLOCK -> StatusBadge(
                         label = "Voice confirmed — Unlocking door",

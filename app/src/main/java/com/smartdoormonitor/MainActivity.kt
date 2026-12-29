@@ -37,6 +37,7 @@ import com.smartdoormonitor.data.AppMode
 import com.smartdoormonitor.data.PermissionHelper
 import com.smartdoormonitor.data.ScreenOrientationMode
 import com.smartdoormonitor.data.SlideshowFolderInfo
+import com.smartdoormonitor.data.VoiceUiState
 import com.smartdoormonitor.services.ScreenWakeHelper
 import com.smartdoormonitor.services.VoicePromptManager
 import com.smartdoormonitor.ui.screens.IdleScreen
@@ -425,6 +426,10 @@ private fun SmartDoorMonitorRoot(
                 },
                 onRetryStream = { container.rtspPlayerManager.retryNow() },
                 onUnlockDoor = { triggerDoorUnlock(false) },
+                onCancelVoicePrompt = {
+                    voicePromptManager.cancel()
+                    container.appStateManager.updateVoiceState(VoiceUiState.IDLE, "")
+                },
                 onDismiss = {
                     voicePromptManager.cancel()
                     container.appStateManager.dismissLiveToIdle()

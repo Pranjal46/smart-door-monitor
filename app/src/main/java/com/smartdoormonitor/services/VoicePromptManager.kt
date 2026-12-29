@@ -6,10 +6,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioManager
-import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.ceil
 
 data class TtsVoiceOption(
     val name: String,
@@ -47,7 +48,12 @@ class VoicePromptManager(
     private var pendingSpeechTask: (() -> Unit)? = null
     private var recognizer: SpeechRecognizer? = null
     private var activeFlow = false
+    private var listenDeadlineMs = 0L
+    private var lastDisplayedRemainingSec = -1
+    private var currentListenIntent: Intent? = null
     private var listenDeadlineRunnable: Runnable? = null
+    private var restartListenRunnable: Runnable? = null
+    private var countdownRunnable: Runnable? = null
     private var onUnlockCallback: (() -> Unit)? = null
     private var currentKeywords: List<String> = emptyList()
     private var cachedVoiceObjects: Map<String, Voice> = emptyMap()
@@ -112,7 +118,6 @@ class VoicePromptManager(
                 val isNetwork = voice.isNetworkConnectionRequired
 
                 val friendlyName = buildFriendlyLabel(
-                    locale = locale,
                     languageLabel = languageLabel,
                     genderLabel = genderLabel,
                     voiceName = voiceName,
@@ -203,14 +208,14 @@ class VoicePromptManager(
 
             val promptText = settings.voicePromptText.trim()
                 .ifBlank { AppSettings.DEFAULT_VOICE_PROMPT_TEXT }
-            val timeoutMs = settings.voiceListenTimeoutSeconds.coerceIn(3, 15) * 1_000L
+            val timeoutMs = settings.voiceListenTimeoutSeconds.coerceIn(10, 30) * 1_000L
 
             onStatusChanged(VoiceUiState.SPEAKING_PROMPT, promptText)
             onMutePlayerRequested(true)
 
             speakText(promptText, settings) {
                 if (!activeFlow) return@speakText
-                beginListening(timeoutMs)
+                beginListeningWindow(timeoutMs)
             }
         }
     }
@@ -232,9 +237,12 @@ class VoicePromptManager(
     fun cancel() {
         mainHandler.post {
             activeFlow = false
+            listenDeadlineMs = 0L
+            lastDisplayedRemainingSec = -1
+            currentListenIntent = null
             pendingSpeechTask = null
             onUnlockCallback = null
-            clearListenTimer()
+            clearAllTimers()
             runCatching { ttsEngine?.stop() }
             destroyRecognizer()
             onMutePlayerRequested(false)
@@ -333,16 +341,78 @@ class VoicePromptManager(
         }
     }
 
-    private fun beginListening(timeoutMs: Long) {
+    /**
+     * Starts a total monotonic listening window (`listenDeadlineMs`) that automatically restarts
+     * Android's SpeechRecognizer whenever Google cuts off early with ERROR_NO_MATCH,
+     * ERROR_SPEECH_TIMEOUT, or non-matching results.
+     */
+    private fun beginListeningWindow(timeoutMs: Long) {
+        clearAllTimers()
+        listenDeadlineMs = SystemClock.elapsedRealtime() + timeoutMs
+        lastDisplayedRemainingSec = -1
+
+        currentListenIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(
+                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+            )
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
+            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2_000L)
+            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 800L)
+        }
+
+        val deadlineRunnable = Runnable {
+            if (activeFlow) {
+                finishFlow(VoiceUiState.TIMED_OUT, "")
+            }
+        }
+        listenDeadlineRunnable = deadlineRunnable
+        mainHandler.postDelayed(deadlineRunnable, timeoutMs)
+
+        startCountdownTick()
+        startSingleRecognitionAttempt()
+    }
+
+    private fun startCountdownTick() {
+        countdownRunnable?.let { mainHandler.removeCallbacks(it) }
+        val tick = object : Runnable {
+            override fun run() {
+                if (!activeFlow) return
+                val remainingMs = listenDeadlineMs - SystemClock.elapsedRealtime()
+                if (remainingMs <= 0L) {
+                    finishFlow(VoiceUiState.TIMED_OUT, "")
+                    return
+                }
+                val remainingSec = ceil(remainingMs / 1000.0).toInt().coerceAtLeast(1)
+                if (remainingSec != lastDisplayedRemainingSec) {
+                    lastDisplayedRemainingSec = remainingSec
+                    onStatusChanged(VoiceUiState.LISTENING, "Listening… ${remainingSec}s")
+                }
+                mainHandler.postDelayed(this, COUNTDOWN_POLL_MS)
+            }
+        }
+        countdownRunnable = tick
+        mainHandler.post(tick)
+    }
+
+    private fun startSingleRecognitionAttempt() {
+        if (!activeFlow) return
+        if (SystemClock.elapsedRealtime() >= listenDeadlineMs) {
+            finishFlow(VoiceUiState.TIMED_OUT, "")
+            return
+        }
+
+        val listenIntent = currentListenIntent ?: return
         destroyRecognizer()
+
         val sr = runCatching { SpeechRecognizer.createSpeechRecognizer(context) }.getOrNull()
         if (sr == null) {
-            finishFlow(VoiceUiState.ERROR, "Unable to open microphone")
+            scheduleRestartListening(RESTART_DELAY_MS)
             return
         }
         recognizer = sr
-
-        onStatusChanged(VoiceUiState.LISTENING, "Listening for response…")
 
         sr.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {}
@@ -353,10 +423,21 @@ class VoicePromptManager(
 
             override fun onError(error: Int) {
                 if (!activeFlow) return
-                when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH,
-                    SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> finishFlow(VoiceUiState.TIMED_OUT, "")
-                    else -> finishFlow(VoiceUiState.TIMED_OUT, "")
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                    finishFlow(VoiceUiState.ERROR, "Microphone permission missing")
+                    return
+                }
+
+                // Keep the listening window alive across early SpeechRecognizer cutoffs (6, 7, 8, etc.)
+                if (SystemClock.elapsedRealtime() < listenDeadlineMs) {
+                    val delay = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                        BUSY_RESTART_DELAY_MS
+                    } else {
+                        RESTART_DELAY_MS
+                    }
+                    scheduleRestartListening(delay)
+                } else {
+                    finishFlow(VoiceUiState.TIMED_OUT, "")
                 }
             }
 
@@ -378,40 +459,39 @@ class VoicePromptManager(
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
 
-        val listenIntent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(
-                RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-            )
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault())
-            putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1_500L)
-            putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 600L)
-        }
-
-        val deadline = Runnable {
-            if (activeFlow) {
-                finishFlow(VoiceUiState.TIMED_OUT, "")
-            }
-        }
-        listenDeadlineRunnable = deadline
-        mainHandler.postDelayed(deadline, timeoutMs)
-
         runCatching {
             sr.startListening(listenIntent)
         }.onFailure {
-            finishFlow(VoiceUiState.ERROR, "Voice listener failed")
+            if (activeFlow && SystemClock.elapsedRealtime() < listenDeadlineMs) {
+                scheduleRestartListening(BUSY_RESTART_DELAY_MS)
+            } else {
+                finishFlow(VoiceUiState.ERROR, "Voice listener failed")
+            }
         }
     }
 
-    private fun evaluateCandidates(candidates: List<String>, isFinal: Boolean) {
-        val lowered = candidates.map { it.trim().lowercase() }.filter { it.isNotEmpty() }
-        val matched = lowered.any { spoken ->
-            currentKeywords.any { kw -> spoken.contains(kw) }
+    private fun scheduleRestartListening(delayMs: Long) {
+        restartListenRunnable?.let { mainHandler.removeCallbacks(it) }
+        val restart = Runnable {
+            if (!activeFlow) return@Runnable
+            if (SystemClock.elapsedRealtime() < listenDeadlineMs) {
+                startSingleRecognitionAttempt()
+            } else {
+                finishFlow(VoiceUiState.TIMED_OUT, "")
+            }
         }
+        restartListenRunnable = restart
+        runCatching { recognizer?.cancel() }
+        mainHandler.postDelayed(restart, delayMs)
+    }
 
-        if (matched) {
+    private fun evaluateCandidates(candidates: List<String>, isFinal: Boolean) {
+        val lowered = candidates.map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+
+        val unlockMatched = lowered.any { spoken ->
+            currentKeywords.any { kw -> matchesPhrase(spoken, kw) }
+        }
+        if (unlockMatched) {
             val callback = onUnlockCallback
             finishFlow(VoiceUiState.CONFIRMED_UNLOCK, "Unlocking door")
             callback?.invoke()
@@ -419,28 +499,50 @@ class VoicePromptManager(
         }
 
         if (isFinal) {
-            val declined = lowered.any { it.contains("no") || it.contains("cancel") || it.contains("close") }
-            val label = candidates.firstOrNull().orEmpty()
+            val declined = lowered.any { spoken ->
+                DENY_KEYWORDS.any { kw -> matchesPhrase(spoken, kw) }
+            }
             if (declined) {
-                finishFlow(VoiceUiState.DECLINED, label)
+                finishFlow(VoiceUiState.DECLINED, candidates.firstOrNull().orEmpty())
+            } else if (SystemClock.elapsedRealtime() < listenDeadlineMs) {
+                // Unrecognized utterance while time remains: silently keep listening!
+                scheduleRestartListening(RESTART_DELAY_MS)
             } else {
                 finishFlow(VoiceUiState.TIMED_OUT, "")
             }
         }
     }
 
+    private fun matchesPhrase(spoken: String, keyword: String): Boolean {
+        val cleanKw = keyword.trim().lowercase(Locale.ROOT)
+        if (cleanKw.isEmpty()) return false
+        return if (cleanKw.contains(' ')) {
+            spoken.contains(cleanKw)
+        } else {
+            val regex = Regex("""\b${Regex.escape(cleanKw)}\b""")
+            regex.containsMatchIn(spoken)
+        }
+    }
+
     private fun finishFlow(state: VoiceUiState, detail: String) {
         activeFlow = false
+        listenDeadlineMs = 0L
+        lastDisplayedRemainingSec = -1
+        currentListenIntent = null
         onUnlockCallback = null
-        clearListenTimer()
+        clearAllTimers()
         destroyRecognizer()
         onMutePlayerRequested(false)
         onStatusChanged(state, detail)
     }
 
-    private fun clearListenTimer() {
+    private fun clearAllTimers() {
         listenDeadlineRunnable?.let { mainHandler.removeCallbacks(it) }
         listenDeadlineRunnable = null
+        restartListenRunnable?.let { mainHandler.removeCallbacks(it) }
+        restartListenRunnable = null
+        countdownRunnable?.let { mainHandler.removeCallbacks(it) }
+        countdownRunnable = null
     }
 
     private fun destroyRecognizer() {
@@ -479,7 +581,6 @@ class VoicePromptManager(
     }
 
     private fun buildFriendlyLabel(
-        locale: Locale,
         languageLabel: String,
         genderLabel: String?,
         voiceName: String,
@@ -539,5 +640,12 @@ class VoicePromptManager(
         if (knownFemaleIds.any { nameLower.contains(it) }) return "Female"
 
         return null
+    }
+
+    companion object {
+        private const val RESTART_DELAY_MS = 200L
+        private const val BUSY_RESTART_DELAY_MS = 300L
+        private const val COUNTDOWN_POLL_MS = 250L
+        private val DENY_KEYWORDS = listOf("no", "nope", "cancel", "close", "nahi", "nahin", "mat", "stop")
     }
 }

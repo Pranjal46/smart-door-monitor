@@ -79,8 +79,9 @@ data class AppSettings(
         const val DEFAULT_TRIGGER_KEYWORDS = "motion, person, door, detected"
         const val DEFAULT_LIVE_DURATION_SECONDS = 45
         const val DEFAULT_VOICE_PROMPT_TEXT = "Someone is at the door. Would you like me to unlock it?"
-        const val DEFAULT_VOICE_KEYWORDS = "yes, open, unlock"
-        const val DEFAULT_VOICE_TIMEOUT_SECONDS = 6
+        const val DEFAULT_VOICE_KEYWORDS = "yes, open, unlock, haan"
+        const val DEFAULT_VOICE_TIMEOUT_SECONDS = 15
+        val VOICE_LISTEN_DURATION_OPTIONS = listOf(10, 15, 20, 30)
         const val DEFAULT_VOICE_SPEECH_RATE = 1.0f
         const val DEFAULT_VOICE_PITCH = 1.0f
         const val DEFAULT_HOMEMATE_PACKAGE = "homemate.smart"

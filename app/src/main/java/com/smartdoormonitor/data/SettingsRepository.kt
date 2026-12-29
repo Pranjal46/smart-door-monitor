@@ -74,7 +74,7 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.VOICE_PROMPT_ENABLED] = updated.voicePromptEnabled
             prefs[Keys.VOICE_PROMPT_TEXT] = updated.voicePromptText
             prefs[Keys.VOICE_TRIGGER_KEYWORDS] = updated.voiceTriggerKeywords
-            prefs[Keys.VOICE_LISTEN_TIMEOUT_SEC] = updated.voiceListenTimeoutSeconds.coerceIn(3, 15)
+            prefs[Keys.VOICE_LISTEN_TIMEOUT_SEC] = updated.voiceListenTimeoutSeconds.coerceIn(10, 30)
             prefs[Keys.VOICE_SELECTED_NAME] = updated.selectedVoiceName.trim()
             prefs[Keys.VOICE_SPEECH_RATE] = updated.voiceSpeechRate.coerceIn(0.7f, 1.3f)
             prefs[Keys.VOICE_PITCH] = updated.voicePitch.coerceIn(0.7f, 1.3f)
@@ -105,7 +105,7 @@ class SettingsRepository(private val context: Context) {
         voicePromptEnabled = this[Keys.VOICE_PROMPT_ENABLED] ?: true,
         voicePromptText = this[Keys.VOICE_PROMPT_TEXT] ?: AppSettings.DEFAULT_VOICE_PROMPT_TEXT,
         voiceTriggerKeywords = this[Keys.VOICE_TRIGGER_KEYWORDS] ?: AppSettings.DEFAULT_VOICE_KEYWORDS,
-        voiceListenTimeoutSeconds = (this[Keys.VOICE_LISTEN_TIMEOUT_SEC] ?: AppSettings.DEFAULT_VOICE_TIMEOUT_SECONDS).coerceIn(3, 15),
+        voiceListenTimeoutSeconds = (this[Keys.VOICE_LISTEN_TIMEOUT_SEC] ?: AppSettings.DEFAULT_VOICE_TIMEOUT_SECONDS).coerceIn(10, 30),
         selectedVoiceName = this[Keys.VOICE_SELECTED_NAME] ?: "",
         voiceSpeechRate = (this[Keys.VOICE_SPEECH_RATE] ?: AppSettings.DEFAULT_VOICE_SPEECH_RATE).coerceIn(0.7f, 1.3f),
         voicePitch = (this[Keys.VOICE_PITCH] ?: AppSettings.DEFAULT_VOICE_PITCH).coerceIn(0.7f, 1.3f),
