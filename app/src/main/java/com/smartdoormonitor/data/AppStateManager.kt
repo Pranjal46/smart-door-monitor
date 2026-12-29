@@ -37,6 +37,11 @@ data class MonitorUiState(
     val lastAlertTimestampMs: Long = 0L,
     val remainingSeconds: Int = 0,
     val totalDurationSeconds: Int = AppSettings.DEFAULT_LIVE_DURATION_SECONDS,
+    val sessionElapsedSeconds: Int = 0,
+    val isPinned: Boolean = false,
+    val autoExtendCount: Int = 0,
+    val lastExtendMessage: String? = null,
+    val lastExtendTimestampMs: Long = 0L,
     val voiceState: VoiceUiState = VoiceUiState.IDLE,
     val voiceDetail: String = "",
     val voicePromptConsumedForSession: Boolean = false,
@@ -66,11 +71,19 @@ class AppStateManager {
         _uiState.update { current ->
             if (current.mode == AppMode.LIVE_ALERT && !isTestStream) {
                 // Consecutive motion alert: do NOT restart player or re-run voice prompt.
+                // Preserve any pinned state or extra manual extension already above safeDuration.
+                val nextRemaining = maxOf(current.remainingSeconds, safeDuration)
                 current.copy(
-                    remainingSeconds = safeDuration,
-                    totalDurationSeconds = safeDuration,
+                    remainingSeconds = nextRemaining,
+                    totalDurationSeconds = maxOf(current.totalDurationSeconds, nextRemaining),
                     lastAlertSource = sourceLabel,
                     lastAlertTimestampMs = now,
+                    lastExtendMessage = if (current.isPinned) {
+                        "New motion detected"
+                    } else {
+                        "Motion detected — timer reset (${safeDuration}s)"
+                    },
+                    lastExtendTimestampMs = now,
                     motionEventsInSession = current.motionEventsInSession + 1
                 )
             } else {
@@ -83,6 +96,11 @@ class AppStateManager {
                     lastAlertTimestampMs = now,
                     remainingSeconds = safeDuration,
                     totalDurationSeconds = safeDuration,
+                    sessionElapsedSeconds = 0,
+                    isPinned = false,
+                    autoExtendCount = 0,
+                    lastExtendMessage = null,
+                    lastExtendTimestampMs = 0L,
                     voiceState = VoiceUiState.IDLE,
                     voiceDetail = "",
                     voicePromptConsumedForSession = false,
@@ -98,6 +116,10 @@ class AppStateManager {
         var expired = false
         _uiState.update { current ->
             if (current.mode != AppMode.LIVE_ALERT) return@update current
+            val nextElapsed = current.sessionElapsedSeconds + 1
+            if (current.isPinned) {
+                return@update current.copy(sessionElapsedSeconds = nextElapsed)
+            }
             val next = current.remainingSeconds - 1
             if (next <= 0) {
                 expired = true
@@ -105,16 +127,93 @@ class AppStateManager {
                     mode = AppMode.IDLE,
                     isTestStream = false,
                     remainingSeconds = 0,
+                    sessionElapsedSeconds = 0,
+                    isPinned = false,
+                    autoExtendCount = 0,
+                    lastExtendMessage = null,
+                    lastExtendTimestampMs = 0L,
                     voiceState = VoiceUiState.IDLE,
                     voiceDetail = "",
                     voicePromptConsumedForSession = false,
                     motionEventsInSession = 0
                 )
             } else {
-                current.copy(remainingSeconds = next)
+                current.copy(
+                    remainingSeconds = next,
+                    sessionElapsedSeconds = nextElapsed
+                )
             }
         }
         return expired
+    }
+
+    fun extendTimerBy(extraSeconds: Int, maxRemainingSeconds: Int = 360) {
+        val now = System.currentTimeMillis()
+        _uiState.update { current ->
+            if (current.mode != AppMode.LIVE_ALERT) return@update current
+            val targetRemaining = (current.remainingSeconds + extraSeconds).coerceAtMost(maxRemainingSeconds)
+            val actualAdded = (targetRemaining - current.remainingSeconds).coerceAtLeast(0)
+            current.copy(
+                remainingSeconds = targetRemaining,
+                totalDurationSeconds = maxOf(current.totalDurationSeconds, targetRemaining),
+                isPinned = false,
+                lastExtendMessage = if (actualAdded > 0) "+${actualAdded}s added" else "Max timer reached",
+                lastExtendTimestampMs = now
+            )
+        }
+    }
+
+    fun togglePinLiveView() {
+        val now = System.currentTimeMillis()
+        _uiState.update { current ->
+            if (current.mode != AppMode.LIVE_ALERT) return@update current
+            val nextPinned = !current.isPinned
+            current.copy(
+                isPinned = nextPinned,
+                lastExtendMessage = if (nextPinned) "Live view pinned" else "Countdown resumed",
+                lastExtendTimestampMs = now
+            )
+        }
+    }
+
+    /**
+     * Attempts to auto-extend the live view during the final seconds when frame-diff motion is detected.
+     * Respects the configured [maxCapSeconds] total session duration cap.
+     */
+    fun tryAutoExtendOnMotion(
+        extendSeconds: Int = AppSettings.AUTO_EXTEND_SECONDS,
+        maxCapSeconds: Int = AppSettings.DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS,
+        triggerWindowSeconds: Int = AppSettings.AUTO_EXTEND_TRIGGER_WINDOW_SECONDS
+    ): Boolean {
+        var extended = false
+        val now = System.currentTimeMillis()
+        _uiState.update { current ->
+            if (current.mode != AppMode.LIVE_ALERT || current.isPinned) return@update current
+            if (current.remainingSeconds > triggerWindowSeconds) return@update current
+
+            val allowedRemaining = (maxCapSeconds - current.sessionElapsedSeconds).coerceAtLeast(0)
+            if (allowedRemaining <= current.remainingSeconds) return@update current
+
+            val targetRemaining = minOf(current.remainingSeconds + extendSeconds, allowedRemaining)
+            val added = targetRemaining - current.remainingSeconds
+            if (added <= 0) return@update current
+
+            extended = true
+            current.copy(
+                remainingSeconds = targetRemaining,
+                totalDurationSeconds = maxOf(current.totalDurationSeconds, targetRemaining),
+                autoExtendCount = current.autoExtendCount + 1,
+                lastExtendMessage = "Movement detected — +${added}s",
+                lastExtendTimestampMs = now
+            )
+        }
+        return extended
+    }
+
+    fun clearExtendMessage() {
+        _uiState.update { current ->
+            current.copy(lastExtendMessage = null)
+        }
     }
 
     fun dismissLiveToIdle() {
@@ -123,6 +222,11 @@ class AppStateManager {
                 mode = AppMode.IDLE,
                 isTestStream = false,
                 remainingSeconds = 0,
+                sessionElapsedSeconds = 0,
+                isPinned = false,
+                autoExtendCount = 0,
+                lastExtendMessage = null,
+                lastExtendTimestampMs = 0L,
                 voiceState = VoiceUiState.IDLE,
                 voiceDetail = "",
                 voicePromptConsumedForSession = false,
@@ -137,6 +241,11 @@ class AppStateManager {
                 mode = AppMode.SETTINGS,
                 isTestStream = false,
                 remainingSeconds = 0,
+                sessionElapsedSeconds = 0,
+                isPinned = false,
+                autoExtendCount = 0,
+                lastExtendMessage = null,
+                lastExtendTimestampMs = 0L,
                 voiceState = VoiceUiState.IDLE,
                 voiceDetail = "",
                 voicePromptConsumedForSession = false

@@ -50,6 +50,8 @@ class SettingsRepository(private val context: Context) {
         val ALERT_BRIGHTNESS = floatPreferencesKey("alert_brightness")
         val AUTO_DIM_IDLE = booleanPreferencesKey("auto_dim_idle")
         val MUTE_STREAM_AUDIO = booleanPreferencesKey("mute_stream_audio")
+        val AUTO_EXTEND_ON_MOTION = booleanPreferencesKey("auto_extend_on_motion")
+        val MAX_LIVE_EXTEND_CAP_SEC = intPreferencesKey("max_live_extend_cap_sec")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data
@@ -94,6 +96,8 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.ALERT_BRIGHTNESS] = updated.alertBrightness.coerceIn(0.2f, 1.0f)
             prefs[Keys.AUTO_DIM_IDLE] = updated.autoDimInIdle
             prefs[Keys.MUTE_STREAM_AUDIO] = updated.muteStreamAudio
+            prefs[Keys.AUTO_EXTEND_ON_MOTION] = updated.autoExtendOnMotion
+            prefs[Keys.MAX_LIVE_EXTEND_CAP_SEC] = updated.maxLiveExtendCapSeconds.coerceIn(60, 300)
         }
     }
 
@@ -124,6 +128,8 @@ class SettingsRepository(private val context: Context) {
         idleBrightness = (this[Keys.IDLE_BRIGHTNESS] ?: AppSettings.DEFAULT_IDLE_BRIGHTNESS).coerceIn(0.05f, 1.0f),
         alertBrightness = (this[Keys.ALERT_BRIGHTNESS] ?: AppSettings.DEFAULT_ALERT_BRIGHTNESS).coerceIn(0.2f, 1.0f),
         autoDimInIdle = this[Keys.AUTO_DIM_IDLE] ?: true,
-        muteStreamAudio = this[Keys.MUTE_STREAM_AUDIO] ?: false
+        muteStreamAudio = this[Keys.MUTE_STREAM_AUDIO] ?: false,
+        autoExtendOnMotion = this[Keys.AUTO_EXTEND_ON_MOTION] ?: true,
+        maxLiveExtendCapSeconds = (this[Keys.MAX_LIVE_EXTEND_CAP_SEC] ?: AppSettings.DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS).coerceIn(60, 300)
     )
 }

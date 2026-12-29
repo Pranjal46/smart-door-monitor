@@ -34,6 +34,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import com.smartdoormonitor.data.AppMode
+import com.smartdoormonitor.data.AppSettings
 import com.smartdoormonitor.data.PermissionHelper
 import com.smartdoormonitor.data.ScreenOrientationMode
 import com.smartdoormonitor.data.SlideshowFolderInfo
@@ -327,6 +328,13 @@ private fun SmartDoorMonitorRoot(
         container.appStateManager.clearUnlockBanner()
     }
 
+    // Auto-clear timer extend / pin / motion-reset status pill
+    LaunchedEffect(uiState.lastExtendTimestampMs) {
+        if (uiState.lastExtendMessage.isNullOrBlank()) return@LaunchedEffect
+        delay(3_500L)
+        container.appStateManager.clearExtendMessage()
+    }
+
     val triggerDoorUnlock: (Boolean) -> Unit = { fromSettings ->
         scope.launch {
             if (!fromSettings) {
@@ -416,6 +424,7 @@ private fun SmartDoorMonitorRoot(
             AppMode.LIVE_ALERT -> LiveCameraScreen(
                 exoPlayer = container.rtspPlayerManager.player,
                 uiState = uiState,
+                settings = settings,
                 streamState = streamState,
                 hasRenderedFirstFrame = hasRenderedFirstFrame,
                 isMuted = isStreamMuted,
@@ -425,6 +434,19 @@ private fun SmartDoorMonitorRoot(
                     container.rtspPlayerManager.setUserMuted(isStreamMuted)
                 },
                 onRetryStream = { container.rtspPlayerManager.retryNow() },
+                onExtendTimer = {
+                    container.appStateManager.extendTimerBy(30)
+                },
+                onTogglePin = {
+                    container.appStateManager.togglePinLiveView()
+                },
+                onAutoExtendMotionDetected = {
+                    container.appStateManager.tryAutoExtendOnMotion(
+                        extendSeconds = AppSettings.AUTO_EXTEND_SECONDS,
+                        maxCapSeconds = settings.maxLiveExtendCapSeconds,
+                        triggerWindowSeconds = AppSettings.AUTO_EXTEND_TRIGGER_WINDOW_SECONDS
+                    )
+                },
                 onUnlockDoor = { triggerDoorUnlock(false) },
                 onCancelVoicePrompt = {
                     voicePromptManager.cancel()

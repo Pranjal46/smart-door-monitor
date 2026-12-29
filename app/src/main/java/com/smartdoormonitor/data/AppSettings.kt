@@ -68,7 +68,9 @@ data class AppSettings(
     val idleBrightness: Float = DEFAULT_IDLE_BRIGHTNESS,
     val alertBrightness: Float = DEFAULT_ALERT_BRIGHTNESS,
     val autoDimInIdle: Boolean = true,
-    val muteStreamAudio: Boolean = false
+    val muteStreamAudio: Boolean = false,
+    val autoExtendOnMotion: Boolean = true,
+    val maxLiveExtendCapSeconds: Int = DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS
 ) {
     fun parsedTriggerKeywords(): List<String> = parseKeywords(triggerKeywords)
     fun parsedVoiceKeywords(): List<String> = parseKeywords(voiceTriggerKeywords)
@@ -78,6 +80,10 @@ data class AppSettings(
         const val DEFAULT_TRIGGER_PACKAGE = "com.tplink.iot"
         const val DEFAULT_TRIGGER_KEYWORDS = "motion, person, door, detected"
         const val DEFAULT_LIVE_DURATION_SECONDS = 45
+        const val DEFAULT_MAX_LIVE_EXTEND_CAP_SECONDS = 180
+        const val AUTO_EXTEND_SECONDS = 25
+        const val AUTO_EXTEND_TRIGGER_WINDOW_SECONDS = 15
+        val MAX_LIVE_CAP_OPTIONS = listOf(90, 120, 180, 300)
         const val DEFAULT_VOICE_PROMPT_TEXT = "Someone is at the door. Would you like me to unlock it?"
         const val DEFAULT_VOICE_KEYWORDS = "yes, open, unlock, haan"
         const val DEFAULT_VOICE_TIMEOUT_SECONDS = 15

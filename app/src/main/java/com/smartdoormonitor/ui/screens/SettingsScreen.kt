@@ -406,6 +406,43 @@ fun SettingsScreen(
                             onUpdateSettings { it.copy(liveDurationSeconds = snapped) }
                         }
                     )
+
+                    ToggleRow(
+                        title = "Auto-Extend on Movement",
+                        subtitle = "Checks video frames in the final 15s and extends if someone is still moving",
+                        checked = settings.autoExtendOnMotion,
+                        onCheckedChange = { checked ->
+                            onUpdateSettings { it.copy(autoExtendOnMotion = checked) }
+                        }
+                    )
+
+                    if (settings.autoExtendOnMotion) {
+                        Text(
+                            text = "Max Auto-Extend Cap",
+                            color = MonitorColors.TextSecondary,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppSettings.MAX_LIVE_CAP_OPTIONS.forEach { seconds ->
+                                val label = if (seconds >= 60 && seconds % 60 == 0) {
+                                    "${seconds / 60}m"
+                                } else {
+                                    "${seconds}s"
+                                }
+                                FilterChip(
+                                    selected = settings.maxLiveExtendCapSeconds == seconds,
+                                    onClick = {
+                                        onUpdateSettings { it.copy(maxLiveExtendCapSeconds = seconds) }
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

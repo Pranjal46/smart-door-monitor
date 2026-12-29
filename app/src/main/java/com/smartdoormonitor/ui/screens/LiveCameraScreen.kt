@@ -1,5 +1,6 @@
 package com.smartdoormonitor.ui.screens
 
+import android.os.SystemClock
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -27,9 +28,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.WarningAmber
@@ -42,7 +45,13 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,37 +66,98 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.smartdoormonitor.data.AppSettings
 import com.smartdoormonitor.data.MonitorUiState
 import com.smartdoormonitor.data.VoiceUiState
+import com.smartdoormonitor.player.FrameMotionDetector
 import com.smartdoormonitor.player.StreamPlaybackState
 import com.smartdoormonitor.ui.components.StatusBadge
 import com.smartdoormonitor.ui.theme.MonitorColors
+import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
 @Composable
 fun LiveCameraScreen(
     exoPlayer: ExoPlayer,
     uiState: MonitorUiState,
+    settings: AppSettings,
     streamState: StreamPlaybackState,
     hasRenderedFirstFrame: Boolean,
     isMuted: Boolean,
     cooldownRemainingSeconds: Int,
     onToggleMute: () -> Unit,
     onRetryStream: () -> Unit,
+    onExtendTimer: () -> Unit,
+    onTogglePin: () -> Unit,
+    onAutoExtendMotionDetected: () -> Boolean,
     onUnlockDoor: () -> Unit,
     onCancelVoicePrompt: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val targetProgress = if (uiState.totalDurationSeconds > 0) {
-        (uiState.remainingSeconds.toFloat() / uiState.totalDurationSeconds.toFloat()).coerceIn(0f, 1f)
-    } else {
-        0f
+    val targetProgress = when {
+        uiState.isPinned -> 1f
+        uiState.totalDurationSeconds > 0 ->
+            (uiState.remainingSeconds.toFloat() / uiState.totalDurationSeconds.toFloat()).coerceIn(0f, 1f)
+        else -> 0f
     }
     val smoothProgress by animateFloatAsState(
         targetValue = targetProgress,
         animationSpec = tween(durationMillis = 850),
         label = "countdownProgress"
     )
+
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
+    val motionDetector = remember { FrameMotionDetector() }
+    val latestUiState by rememberUpdatedState(uiState)
+    val latestAutoExtendCallback by rememberUpdatedState(onAutoExtendMotionDetected)
+
+    DisposableEffect(Unit) {
+        onDispose { motionDetector.release() }
+    }
+
+    // Lightweight frame-diff motion sampling (~1 fps) during the final seconds only.
+    LaunchedEffect(
+        settings.autoExtendOnMotion,
+        uiState.isPinned,
+        streamState is StreamPlaybackState.Live,
+        hasRenderedFirstFrame
+    ) {
+        motionDetector.resetBaseline()
+        if (!settings.autoExtendOnMotion ||
+            uiState.isPinned ||
+            !hasRenderedFirstFrame ||
+            streamState !is StreamPlaybackState.Live
+        ) {
+            return@LaunchedEffect
+        }
+
+        var lastAutoExtendElapsedMs = 0L
+        while (true) {
+            delay(1_000L)
+            val currentRemaining = latestUiState.remainingSeconds
+            if (latestUiState.isPinned) {
+                motionDetector.resetBaseline()
+                continue
+            }
+
+            // Start sampling 3 seconds before the final 15s window so a fresh baseline is ready.
+            if (currentRemaining <= AppSettings.AUTO_EXTEND_TRIGGER_WINDOW_SECONDS + 3) {
+                val motionDetected = motionDetector.checkMotion(playerViewRef)
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (motionDetected &&
+                    currentRemaining <= AppSettings.AUTO_EXTEND_TRIGGER_WINDOW_SECONDS &&
+                    (nowElapsed - lastAutoExtendElapsedMs) >= 8_000L
+                ) {
+                    val extended = latestAutoExtendCallback()
+                    if (extended) {
+                        lastAutoExtendElapsedMs = nowElapsed
+                    }
+                }
+            } else {
+                motionDetector.resetBaseline()
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -108,11 +178,15 @@ fun LiveCameraScreen(
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                     player = exoPlayer
+                    playerViewRef = this
                 }
             },
             update = { view ->
                 if (view.player !== exoPlayer) {
                     view.player = exoPlayer
+                }
+                if (playerViewRef !== view) {
+                    playerViewRef = view
                 }
             }
         )
@@ -223,20 +297,20 @@ fun LiveCameraScreen(
                 .fillMaxWidth()
                 .height(4.dp)
                 .align(Alignment.TopCenter),
-            color = if (uiState.remainingSeconds <= 10) {
-                MonitorColors.WarningAmber
-            } else {
-                MonitorColors.AccentBlue
+            color = when {
+                uiState.isPinned -> MonitorColors.UnlockGreen
+                uiState.remainingSeconds <= 10 -> MonitorColors.WarningAmber
+                else -> MonitorColors.AccentBlue
             },
             trackColor = Color.White.copy(alpha = 0.16f)
         )
 
-        // Top overlay bar: stream status + alert info on left, timer pill + mute on right
+        // Top overlay bar: stream status on left; mute, +30s, pin, and timer pill on right
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .padding(horizontal = 18.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -275,13 +349,13 @@ fun LiveCameraScreen(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
                     onClick = onToggleMute,
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clip(RoundedCornerShape(50))
                         .background(Color.Black.copy(alpha = 0.58f))
                 ) {
@@ -293,22 +367,80 @@ fun LiveCameraScreen(
                         },
                         contentDescription = if (isMuted) "Unmute stream" else "Mute stream",
                         tint = Color.White,
-                        modifier = Modifier.size(19.dp)
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                // Subtle manual +30s extend pill
+                if (!uiState.isPinned) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.Black.copy(alpha = 0.58f))
+                            .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(50))
+                            .clickable(onClick = onExtendTimer)
+                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Extend timer by 30 seconds",
+                            tint = MonitorColors.AccentBlue,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = "30s",
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
+                // Pin live view toggle button
+                IconButton(
+                    onClick = onTogglePin,
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (uiState.isPinned) {
+                                MonitorColors.UnlockGreen.copy(alpha = 0.30f)
+                            } else {
+                                Color.Black.copy(alpha = 0.58f)
+                            }
+                        )
+                        .border(
+                            1.dp,
+                            if (uiState.isPinned) {
+                                MonitorColors.UnlockGreen.copy(alpha = 0.70f)
+                            } else {
+                                Color.White.copy(alpha = 0.14f)
+                            },
+                            RoundedCornerShape(50)
+                        )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = if (uiState.isPinned) "Unpin live view" else "Pin live view",
+                        tint = if (uiState.isPinned) MonitorColors.UnlockGreen else Color.White,
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
                 StatusBadge(
-                    label = "${uiState.remainingSeconds}s",
-                    dotColor = if (uiState.remainingSeconds <= 10) {
-                        MonitorColors.WarningAmber
-                    } else {
-                        MonitorColors.AccentBlue
+                    label = if (uiState.isPinned) "PINNED" else "${uiState.remainingSeconds}s",
+                    dotColor = when {
+                        uiState.isPinned -> MonitorColors.UnlockGreen
+                        uiState.remainingSeconds <= 10 -> MonitorColors.WarningAmber
+                        else -> MonitorColors.AccentBlue
                     }
                 )
             }
         }
 
-        // Voice prompt & unlock status banners centered near the top-middle
+        // Voice prompt, extend feedback & unlock status banners centered near the top-middle
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -348,6 +480,23 @@ fun LiveCameraScreen(
                         dotColor = MonitorColors.WarningAmber
                     )
                     else -> {}
+                }
+            }
+
+            AnimatedVisibility(
+                visible = !uiState.lastExtendMessage.isNullOrBlank(),
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                uiState.lastExtendMessage?.let { msg ->
+                    StatusBadge(
+                        label = msg,
+                        dotColor = if (uiState.isPinned) {
+                            MonitorColors.UnlockGreen
+                        } else {
+                            MonitorColors.AccentBlue
+                        }
+                    )
                 }
             }
 
