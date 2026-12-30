@@ -9,7 +9,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.provider.Settings
-import android.view.TextureView
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -20,7 +19,6 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -31,10 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -50,6 +45,7 @@ import com.smartdoormonitor.data.ScreenOrientationMode
 import com.smartdoormonitor.data.SlideshowFolderInfo
 import com.smartdoormonitor.data.VoiceUiState
 import com.smartdoormonitor.player.FrameMotionDetector
+import com.smartdoormonitor.player.OffscreenSurfaceFrameGrabber
 import com.smartdoormonitor.player.StreamPlaybackState
 import com.smartdoormonitor.services.ScreenWakeHelper
 import com.smartdoormonitor.services.VoicePromptManager
@@ -371,17 +367,14 @@ private fun SmartDoorMonitorRoot(
         settings.effectiveSubStreamUrl()
     }
     val videoAspectRatio by container.rtspPlayerManager.videoAspectRatio.collectAsStateWithLifecycle()
-    val bgHasRenderedFirstFrame by container.backgroundMotionPlayerManager.hasRenderedFirstFrame.collectAsStateWithLifecycle()
-    val bgStreamState by container.backgroundMotionPlayerManager.streamState.collectAsStateWithLifecycle()
     val latestSettings by rememberUpdatedState(settings)
-    var bgTextureViewRef by remember { mutableStateOf<TextureView?>(null) }
     val bgMotionDetector = remember { FrameMotionDetector() }
     var lastLiveExitElapsedMs by remember { mutableStateOf(0L) }
 
     DisposableEffect(Unit) {
         onDispose {
             bgMotionDetector.release()
-            container.backgroundMotionPlayerManager.stop()
+            container.backgroundMotionPlayerManager.release()
         }
     }
 
@@ -393,11 +386,11 @@ private fun SmartDoorMonitorRoot(
     }
 
     // Manage foreground player cleanly: LIVE_ALERT uses main stream, MOTION_ZONE uses sub-stream.
-    // Never runs concurrently with the background stream2 monitor (max 1 RTSP stream to Tapo camera).
+    // Release background stream2 player BEFORE opening stream1 to respect Tapo's concurrent stream limit.
     LaunchedEffect(uiState.mode, settings.rtspUrl, subStreamUrl) {
         when (uiState.mode) {
             AppMode.LIVE_ALERT -> {
-                container.backgroundMotionPlayerManager.stop()
+                container.backgroundMotionPlayerManager.release()
                 container.rtspPlayerManager.startOrKeepPlaying(
                     rtspUrl = settings.rtspUrl,
                     muteAudio = isStreamMuted
@@ -405,7 +398,7 @@ private fun SmartDoorMonitorRoot(
             }
             AppMode.MOTION_ZONE -> {
                 voicePromptManager.cancel()
-                container.backgroundMotionPlayerManager.stop()
+                container.backgroundMotionPlayerManager.release()
                 container.rtspPlayerManager.startOrKeepPlaying(
                     rtspUrl = subStreamUrl,
                     muteAudio = true
@@ -419,49 +412,63 @@ private fun SmartDoorMonitorRoot(
     }
 
     // Background stream2 motion monitor while IDLE (photo slideshow OR Night Mode OLED blackout).
+    // Uses a real off-screen SurfaceTexture(320x180) + EGL pbuffer so decoders stay active even when occluded.
     val runBackgroundMotion = uiState.mode == AppMode.IDLE &&
         settings.triggerSource.usesLocalRtsp &&
         subStreamUrl.startsWith("rtsp://", ignoreCase = true)
 
     LaunchedEffect(runBackgroundMotion, subStreamUrl) {
-        if (runBackgroundMotion) {
-            container.backgroundMotionPlayerManager.startOrKeepPlaying(
+        bgMotionDetector.resetBaseline()
+        if (!runBackgroundMotion) {
+            container.backgroundMotionPlayerManager.release()
+            return@LaunchedEffect
+        }
+
+        val grabber = OffscreenSurfaceFrameGrabber(
+            bufferWidth = 320,
+            bufferHeight = 180
+        )
+        try {
+            val offscreenSurface = grabber.initAndGetSurface() ?: return@LaunchedEffect
+            val bgPlayer = container.backgroundMotionPlayerManager
+            bgPlayer.player.setVideoSurface(offscreenSurface)
+            bgPlayer.startOrKeepPlaying(
                 rtspUrl = subStreamUrl,
                 muteAudio = true
             )
-            bgTextureViewRef?.let { tv ->
-                runCatching { container.backgroundMotionPlayerManager.player.setVideoTextureView(tv) }
-            }
-        } else {
-            bgMotionDetector.resetBaseline()
-            container.backgroundMotionPlayerManager.stop()
-        }
-    }
 
-    LaunchedEffect(runBackgroundMotion, bgHasRenderedFirstFrame, bgStreamState is StreamPlaybackState.Live) {
-        bgMotionDetector.resetBaseline()
-        if (!runBackgroundMotion || !bgHasRenderedFirstFrame || bgStreamState !is StreamPlaybackState.Live) {
-            return@LaunchedEffect
-        }
-        while (true) {
-            delay(400L) // ~2.5 fps low-overhead luminance check
-            val nowElapsed = SystemClock.elapsedRealtime()
-            if ((nowElapsed - lastLiveExitElapsedMs) < 3_000L) {
-                bgMotionDetector.resetBaseline()
-                continue
+            while (true) {
+                delay(350L) // ~3 FPS while in STATE_READY
+                if (bgPlayer.streamState.value !is StreamPlaybackState.Live) {
+                    bgMotionDetector.resetBaseline()
+                    continue
+                }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if ((nowElapsed - lastLiveExitElapsedMs) < 3_000L) {
+                    bgMotionDetector.resetBaseline()
+                    continue
+                }
+                val luma = grabber.grabNewFrameLuma() ?: continue
+                val cfg = latestSettings.motionZoneConfig()
+                val evaluation = bgMotionDetector.evaluateLuma(luma, cfg)
+                if (evaluation.dwellTriggered) {
+                    bgMotionDetector.resetDwellTimer()
+                    // Detach & release stream2 immediately before waking LiveCameraScreen (stream1).
+                    grabber.release(bgPlayer.player)
+                    bgPlayer.release()
+                    ScreenWakeHelper.wakeScreenTemporarily(activity)
+                    container.appStateManager.onMotionAlert(
+                        durationSeconds = latestSettings.liveDurationSeconds,
+                        sourceLabel = "Local Doorway Motion",
+                        isTestStream = false
+                    )
+                    break
+                }
             }
-            val cfg = latestSettings.motionZoneConfig()
-            val evaluation = bgMotionDetector.evaluateTextureView(bgTextureViewRef, cfg)
-            if (evaluation.dwellTriggered) {
-                bgMotionDetector.resetDwellTimer()
-                ScreenWakeHelper.wakeScreenTemporarily(activity)
-                container.appStateManager.onMotionAlert(
-                    durationSeconds = latestSettings.liveDurationSeconds,
-                    sourceLabel = "Local Doorway Motion",
-                    isTestStream = false
-                )
-                break
-            }
+        } finally {
+            bgMotionDetector.resetBaseline()
+            grabber.release(container.backgroundMotionPlayerManager.existingPlayer)
+            container.backgroundMotionPlayerManager.release()
         }
     }
 
@@ -555,40 +562,6 @@ private fun SmartDoorMonitorRoot(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Hidden lightweight TextureView rendered strictly UNDER opaque IdleScreen / blackout
-        // so OLED emits zero light at night while ExoPlayer still decodes stream2 frames.
-        if (runBackgroundMotion) {
-            AndroidView(
-                modifier = Modifier
-                    .size(128.dp, 72.dp)
-                    .align(Alignment.TopStart),
-                factory = { context ->
-                    TextureView(context).apply {
-                        bgTextureViewRef = this
-                        runCatching {
-                            container.backgroundMotionPlayerManager.player.setVideoTextureView(this)
-                        }
-                    }
-                },
-                update = { tv ->
-                    if (bgTextureViewRef !== tv) {
-                        bgTextureViewRef = tv
-                        runCatching {
-                            container.backgroundMotionPlayerManager.player.setVideoTextureView(tv)
-                        }
-                    }
-                },
-                onRelease = { tv ->
-                    runCatching {
-                        container.backgroundMotionPlayerManager.player.clearVideoTextureView(tv)
-                    }
-                    if (bgTextureViewRef === tv) {
-                        bgTextureViewRef = null
-                    }
-                }
-            )
-        }
-
         Crossfade(
             targetState = uiState.mode,
             animationSpec = tween(durationMillis = 320),
@@ -724,9 +697,6 @@ private fun SmartDoorMonitorRoot(
                     },
                     onOpenNotificationListenerSettings = {
                         runCatching { activity.startActivity(PermissionHelper.notificationListenerIntent()) }
-                    },
-                    onOpenAccessibilitySettings = {
-                        runCatching { activity.startActivity(PermissionHelper.accessibilityIntent()) }
                     },
                     onOpenOverlaySettings = {
                         runCatching { activity.startActivity(PermissionHelper.overlayIntent(activity)) }

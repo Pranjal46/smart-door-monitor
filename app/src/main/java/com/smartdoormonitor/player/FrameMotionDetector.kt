@@ -22,14 +22,15 @@ data class MotionEvaluation(
     val changedAreaPercent: Float = 0f,
     val isOverThreshold: Boolean = false,
     val dwellTriggered: Boolean = false,
-    val dwellProgress: Float = 0f
+    val dwellProgress: Float = 0f,
+    val pixelDiffThreshold: Float = FrameMotionDetector.pixelDiffThresholdFor(70)
 )
 
 /**
  * Lightweight exposure-compensated ROI frame-difference detector.
- * Samples tiny (64x36) frames from either an active PlayerView or background TextureView,
- * computes luminance changes strictly inside the user's normalized ROI rectangle, and enforces
- * sensitivity, minimum area %, and dwell time before triggering.
+ * Samples tiny (64x36) frames from either an active PlayerView, a TextureView, or an off-screen
+ * SurfaceTexture frame grabber, computes luminance changes strictly inside the user's normalized
+ * ROI rectangle, and enforces sensitivity, minimum area %, and a leaky dwell accumulator.
  */
 class FrameMotionDetector {
 
@@ -38,15 +39,21 @@ class FrameMotionDetector {
     private var reusableBitmap: Bitmap? = null
     private var previousLuma: IntArray? = null
     private var pixelBuffer: IntArray = IntArray(SAMPLE_WIDTH * SAMPLE_HEIGHT)
-    private var exceededSinceElapsedMs: Long? = null
+    private var accumulatedDwellMs: Long = 0L
+    private var lastEvaluationElapsedMs: Long = 0L
+    private var consecutiveQuietFrames: Int = 0
 
     @OptIn(UnstableApi::class)
     suspend fun evaluatePlayerView(
         playerView: PlayerView?,
         config: MotionZoneConfig
     ): MotionEvaluation {
-        val surface = playerView?.videoSurfaceView ?: return MotionEvaluation()
-        val frame = captureTinyFrame(surface) ?: return MotionEvaluation()
+        val surface = playerView?.videoSurfaceView ?: return MotionEvaluation(
+            pixelDiffThreshold = pixelDiffThresholdFor(config.sensitivity)
+        )
+        val frame = captureTinyFrame(surface) ?: return MotionEvaluation(
+            pixelDiffThreshold = pixelDiffThresholdFor(config.sensitivity)
+        )
         return evaluateBitmap(frame, config)
     }
 
@@ -54,26 +61,30 @@ class FrameMotionDetector {
         textureView: TextureView?,
         config: MotionZoneConfig
     ): MotionEvaluation {
-        val tv = textureView ?: return MotionEvaluation()
+        val tv = textureView ?: return MotionEvaluation(
+            pixelDiffThreshold = pixelDiffThresholdFor(config.sensitivity)
+        )
         if (!tv.isAvailable || tv.width <= 0 || tv.height <= 0) {
-            return MotionEvaluation()
+            return MotionEvaluation(pixelDiffThreshold = pixelDiffThresholdFor(config.sensitivity))
         }
         val frame = runCatching {
             val target = ensureBitmap()
             tv.getBitmap(target)
-        }.getOrNull() ?: return MotionEvaluation()
+        }.getOrNull() ?: return MotionEvaluation(
+            pixelDiffThreshold = pixelDiffThresholdFor(config.sensitivity)
+        )
         return evaluateBitmap(frame, config)
     }
 
-    private fun evaluateBitmap(frame: Bitmap, rawConfig: MotionZoneConfig): MotionEvaluation {
+    fun evaluateLuma(currentLuma: IntArray, rawConfig: MotionZoneConfig): MotionEvaluation {
         val config = rawConfig.normalized()
-        val currentLuma = extractLuma(frame)
+        val pixelDiffThreshold = pixelDiffThresholdFor(config.sensitivity)
         val prev = previousLuma
         previousLuma = currentLuma
 
-        if (prev == null || prev.size != currentLuma.size) {
-            exceededSinceElapsedMs = null
-            return MotionEvaluation()
+        if (prev == null || prev.size != currentLuma.size || currentLuma.size != SAMPLE_WIDTH * SAMPLE_HEIGHT) {
+            resetDwellTimer()
+            return MotionEvaluation(pixelDiffThreshold = pixelDiffThreshold)
         }
 
         // Convert normalized ROI (0..1) into 64x36 grid bounds.
@@ -93,16 +104,12 @@ class FrameMotionDetector {
             }
         }
         if (roiPixels == 0) {
-            exceededSinceElapsedMs = null
-            return MotionEvaluation()
+            resetDwellTimer()
+            return MotionEvaluation(pixelDiffThreshold = pixelDiffThreshold)
         }
 
         // Cancel out uniform lighting flicker / auto-exposure shifts inside the ROI.
         val globalShift = sumDelta.toFloat() / roiPixels.toFloat()
-
-        // Higher sensitivity (1..100) lowers the required per-pixel luma difference threshold.
-        // sensitivity=100 -> 8, sensitivity=70 -> ~24.8, sensitivity=50 -> 36, sensitivity=1 -> ~63.4
-        val pixelDiffThreshold = 8f + (100 - config.sensitivity) * 0.56f
 
         var changedPixels = 0
         for (y in minY until maxY) {
@@ -120,47 +127,71 @@ class FrameMotionDetector {
         val isOverThreshold = changedAreaPercent >= config.minAreaPercent.toFloat()
 
         val nowElapsed = SystemClock.elapsedRealtime()
+        val dtMs = if (lastEvaluationElapsedMs == 0L) {
+            DEFAULT_FRAME_STEP_MS
+        } else {
+            (nowElapsed - lastEvaluationElapsedMs).coerceIn(50L, 1_500L)
+        }
+        lastEvaluationElapsedMs = nowElapsed
+
         val dwellMs = (config.dwellTimeSeconds * 1_000f).toLong().coerceAtLeast(0L)
 
         var dwellTriggered = false
-        var dwellProgress = 0f
+        val dwellProgress: Float
 
         if (isOverThreshold) {
-            val startedAt = exceededSinceElapsedMs ?: nowElapsed.also {
-                exceededSinceElapsedMs = it
+            consecutiveQuietFrames = 0
+            accumulatedDwellMs = if (dwellMs == 0L) {
+                0L
+            } else {
+                (accumulatedDwellMs + dtMs).coerceAtMost(dwellMs)
             }
-            val elapsed = (nowElapsed - startedAt).coerceAtLeast(0L)
-            if (dwellMs == 0L || elapsed >= dwellMs) {
+            if (dwellMs == 0L || accumulatedDwellMs >= dwellMs) {
                 dwellTriggered = true
                 dwellProgress = 1f
             } else {
-                dwellProgress = (elapsed.toFloat() / dwellMs.toFloat()).coerceIn(0f, 1f)
+                dwellProgress = (accumulatedDwellMs.toFloat() / dwellMs.toFloat()).coerceIn(0f, 1f)
             }
         } else {
-            exceededSinceElapsedMs = null
-            dwellProgress = 0f
+            consecutiveQuietFrames += 1
+            // Leaky dwell accumulator: tolerate 1 quiet frame without wiping progress to 0.
+            if (consecutiveQuietFrames >= 2) {
+                accumulatedDwellMs = 0L
+            }
+            dwellProgress = if (dwellMs == 0L) {
+                0f
+            } else {
+                (accumulatedDwellMs.toFloat() / dwellMs.toFloat()).coerceIn(0f, 1f)
+            }
         }
 
         return MotionEvaluation(
             changedAreaPercent = changedAreaPercent,
             isOverThreshold = isOverThreshold,
             dwellTriggered = dwellTriggered,
-            dwellProgress = dwellProgress
+            dwellProgress = dwellProgress,
+            pixelDiffThreshold = pixelDiffThreshold
         )
+    }
+
+    private fun evaluateBitmap(frame: Bitmap, rawConfig: MotionZoneConfig): MotionEvaluation {
+        return evaluateLuma(extractLuma(frame), rawConfig)
     }
 
     fun resetBaseline() {
         previousLuma = null
-        exceededSinceElapsedMs = null
+        resetDwellTimer()
     }
 
     fun resetDwellTimer() {
-        exceededSinceElapsedMs = null
+        accumulatedDwellMs = 0L
+        lastEvaluationElapsedMs = 0L
+        consecutiveQuietFrames = 0
     }
 
     fun release() {
         previousLuma = null
-        exceededSinceElapsedMs = null
+        resetDwellTimer()
         reusableBitmap = null
         runCatching { handlerThread?.quitSafely() }
         handlerThread = null
@@ -240,7 +271,15 @@ class FrameMotionDetector {
     }
 
     companion object {
-        private const val SAMPLE_WIDTH = 64
-        private const val SAMPLE_HEIGHT = 36
+        const val SAMPLE_WIDTH = 64
+        const val SAMPLE_HEIGHT = 36
+        private const val DEFAULT_FRAME_STEP_MS = 350L
+
+        /**
+         * Forgiving per-pixel luminance threshold mapping for compressed H.264 stream2:
+         * sensitivity=100 -> 6.0, sensitivity=70 -> 16.0, sensitivity=50 -> 22.7, sensitivity=1 -> 39.0.
+         */
+        fun pixelDiffThresholdFor(sensitivity: Int): Float =
+            6f + (100 - sensitivity.coerceIn(1, 100)) * (10f / 30f)
     }
 }

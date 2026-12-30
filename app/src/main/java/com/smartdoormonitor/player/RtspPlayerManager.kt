@@ -39,6 +39,8 @@ class RtspPlayerManager(
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var _player: ExoPlayer? = null
+    val existingPlayer: ExoPlayer?
+        get() = _player
     val player: ExoPlayer
         get() = getOrCreatePlayer()
 

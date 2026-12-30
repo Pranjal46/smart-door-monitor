@@ -114,7 +114,6 @@ fun SettingsScreen(
     onTestUnlock: () -> Unit,
     onTestVoicePrompt: () -> Unit,
     onOpenNotificationListenerSettings: () -> Unit,
-    onOpenAccessibilitySettings: () -> Unit,
     onOpenOverlaySettings: () -> Unit,
     onOpenFullScreenIntentSettings: () -> Unit,
     onRequestMicrophone: () -> Unit,
@@ -245,12 +244,6 @@ fun SettingsScreen(
                         subtitle = "Detects Tapo motion & person alerts",
                         granted = permissions.notificationListenerGranted,
                         onClick = onOpenNotificationListenerSettings
-                    )
-                    PermissionRow(
-                        title = "Accessibility Service (HomeMate Unlock)",
-                        subtitle = "Clicks 'Unlock Door' inside HomeMate Smart",
-                        granted = permissions.accessibilityGranted,
-                        onClick = onOpenAccessibilitySettings
                     )
                     PermissionRow(
                         title = "Draw Over Other Apps",

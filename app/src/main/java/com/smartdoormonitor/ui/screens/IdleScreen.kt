@@ -57,6 +57,7 @@ import coil3.request.crossfade
 import com.smartdoormonitor.data.AppSettings
 import com.smartdoormonitor.data.PermissionStatus
 import com.smartdoormonitor.data.PhotoFitMode
+import com.smartdoormonitor.data.ShuffleBag
 import com.smartdoormonitor.data.SlideshowFolderInfo
 import com.smartdoormonitor.ui.components.StatusBadge
 import com.smartdoormonitor.ui.theme.MonitorColors
@@ -67,6 +68,7 @@ import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlin.random.Random
 
 @Composable
 fun IdleScreen(
@@ -95,7 +97,26 @@ fun IdleScreen(
 
     val context = LocalContext.current
     var currentTimeMs by remember { mutableStateOf(System.currentTimeMillis()) }
-    var photoIndex by remember(folderInfo.photoUris) { mutableIntStateOf(0) }
+
+    val shuffleBag = remember(folderInfo.photoUris, settings.shuffleSlideshow) {
+        if (settings.shuffleSlideshow && folderInfo.photoUris.isNotEmpty()) {
+            ShuffleBag(folderInfo.photoUris, Random(System.currentTimeMillis()))
+        } else {
+            null
+        }
+    }
+    var sequentialIndex by remember(folderInfo.photoUris, settings.shuffleSlideshow) {
+        mutableIntStateOf(0)
+    }
+    var activePhotoUri by remember(folderInfo.photoUris, settings.shuffleSlideshow) {
+        mutableStateOf(
+            if (settings.shuffleSlideshow) {
+                shuffleBag?.next()
+            } else {
+                folderInfo.photoUris.firstOrNull()
+            }
+        )
+    }
 
     // Update ambient clock every second
     LaunchedEffect(Unit) {
@@ -106,13 +127,18 @@ fun IdleScreen(
         }
     }
 
-    // Advance slideshow photo on configured interval
-    LaunchedEffect(folderInfo.photoUris, settings.slideshowIntervalSeconds) {
+    // Advance slideshow photo on configured interval (Fisher-Yates bag when shuffle is ON)
+    LaunchedEffect(folderInfo.photoUris, settings.shuffleSlideshow, settings.slideshowIntervalSeconds) {
         if (folderInfo.photoUris.size <= 1) return@LaunchedEffect
         val intervalMs = settings.slideshowIntervalSeconds.coerceIn(5, 300) * 1_000L
         while (true) {
             delay(intervalMs)
-            photoIndex = (photoIndex + 1) % folderInfo.photoUris.size
+            activePhotoUri = if (settings.shuffleSlideshow) {
+                shuffleBag?.next()
+            } else {
+                sequentialIndex = (sequentialIndex + 1) % folderInfo.photoUris.size
+                folderInfo.photoUris[sequentialIndex]
+            }
         }
     }
 
@@ -140,9 +166,9 @@ fun IdleScreen(
             .fillMaxSize()
             .background(MonitorColors.PureBlack)
     ) {
-        val hasPhotos = folderInfo.photoUris.isNotEmpty()
+        val hasPhotos = activePhotoUri != null
         if (hasPhotos) {
-            val activeUri = folderInfo.photoUris[photoIndex % folderInfo.photoUris.size]
+            val activeUri = activePhotoUri!!
             Crossfade(
                 targetState = activeUri,
                 animationSpec = tween(durationMillis = 1_400),

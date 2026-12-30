@@ -8,6 +8,54 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.security.MessageDigest
+import kotlin.random.Random
+
+/**
+ * Fisher-Yates shuffle bag that visits every item in [items] exactly once per cycle
+ * before reshuffling, guaranteeing the first item of a new cycle never repeats the
+ * last item of the previous cycle.
+ */
+class ShuffleBag<T>(
+    private val items: List<T>,
+    private val random: Random = Random(System.currentTimeMillis())
+) {
+    private val queue = ArrayDeque<T>()
+    private var lastShown: T? = null
+
+    fun next(): T? {
+        if (items.isEmpty()) return null
+        if (items.size == 1) {
+            lastShown = items[0]
+            return items[0]
+        }
+        if (queue.isEmpty()) {
+            refill()
+        }
+        val picked = queue.removeFirst()
+        lastShown = picked
+        return picked
+    }
+
+    private fun refill() {
+        val shuffled = items.toMutableList()
+        // Explicit Fisher-Yates shuffle across the full flattened list
+        for (i in shuffled.lastIndex downTo 1) {
+            val j = random.nextInt(i + 1)
+            val tmp = shuffled[i]
+            shuffled[i] = shuffled[j]
+            shuffled[j] = tmp
+        }
+        // Prevent repeating the last photo of the previous cycle as the first of the next
+        val prev = lastShown
+        if (prev != null && shuffled.size > 1 && shuffled[0] == prev) {
+            val swapIdx = random.nextInt(1, shuffled.size)
+            val tmp = shuffled[0]
+            shuffled[0] = shuffled[swapIdx]
+            shuffled[swapIdx] = tmp
+        }
+        queue.addAll(shuffled)
+    }
+}
 
 enum class SlideshowSourceType {
     CACHED_PICKER,
@@ -43,16 +91,17 @@ class PhotoRepository(private val context: Context) {
     /**
      * Unified slideshow loader: prefers internally cached Google Photos / Photo Picker images
      * (`filesDir/slideshow_cache/`) if any exist, otherwise falls back to the persisted local SAF folder.
+     * Returns the full flattened sorted list so IdleScreen's ShuffleBag manages Fisher-Yates cycles cleanly.
      */
     suspend fun loadSlideshowPhotos(
         treeUriString: String,
-        shuffle: Boolean
+        @Suppress("UNUSED_PARAMETER") shuffle: Boolean
     ): SlideshowFolderInfo = withContext(Dispatchers.IO) {
         val cachedFiles = listCachedImageFiles()
         val localInfo = readLocalFolderInternal(treeUriString)
 
         if (cachedFiles.isNotEmpty()) {
-            val orderedFiles = if (shuffle) cachedFiles.shuffled() else cachedFiles.sortedBy { it.name }
+            val orderedFiles = cachedFiles.sortedBy { it.name }
             SlideshowFolderInfo(
                 displayName = "Google Photos Cache",
                 photoUris = orderedFiles.map { Uri.fromFile(it) },
@@ -63,10 +112,9 @@ class PhotoRepository(private val context: Context) {
                 errorMessage = null
             )
         } else if (localInfo.photoUris.isNotEmpty()) {
-            val orderedUris = if (shuffle) localInfo.photoUris.shuffled() else localInfo.photoUris
             SlideshowFolderInfo(
                 displayName = localInfo.displayName,
-                photoUris = orderedUris,
+                photoUris = localInfo.photoUris,
                 cachedPhotoCount = 0,
                 localFolderName = localInfo.displayName,
                 localPhotoCount = localInfo.photoUris.size,
@@ -215,7 +263,7 @@ class PhotoRepository(private val context: Context) {
             }
 
             val collected = mutableListOf<Pair<String, Uri>>()
-            collectImagesRecursively(folder, collected, maxDepth = 2, maxCount = 500)
+            collectImagesRecursively(folder, collected, maxDepth = 3, maxCount = 2_000)
             val sortedUris = collected.sortedBy { it.first.lowercase() }.map { it.second }
 
             SlideshowFolderInfo(
