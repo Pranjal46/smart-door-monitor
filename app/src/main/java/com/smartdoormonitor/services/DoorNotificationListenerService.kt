@@ -46,6 +46,14 @@ class DoorNotificationListenerService : NotificationListenerService() {
                 return@launch
             }
 
+            // Auto-clear Tapo notification immediately even if Local RTSP Only mode is active.
+            if (!settings.triggerSource.usesTapoNotifications) {
+                if (settings.autoClearTriggerNotifications) {
+                    safelyCancelNotification(item.key)
+                }
+                return@launch
+            }
+
             val searchable = collectNotificationText(notif)
             val filters = settings.parsedTriggerKeywords()
             if (filters.isNotEmpty() && filters.none { searchable.contains(it) }) {

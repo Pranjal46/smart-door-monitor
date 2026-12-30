@@ -15,6 +15,7 @@ class SmartDoorApplication : Application() {
 
     override fun onTerminate() {
         container.rtspPlayerManager.release()
+        container.backgroundMotionPlayerManager.release()
         super.onTerminate()
     }
 }

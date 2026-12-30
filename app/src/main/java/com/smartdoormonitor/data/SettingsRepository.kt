@@ -24,6 +24,8 @@ class SettingsRepository(private val context: Context) {
 
     private object Keys {
         val RTSP_URL = stringPreferencesKey("rtsp_url")
+        val SUB_STREAM_RTSP_URL = stringPreferencesKey("sub_stream_rtsp_url")
+        val TRIGGER_SOURCE = stringPreferencesKey("trigger_source")
         val TRIGGER_PACKAGE = stringPreferencesKey("trigger_package")
         val TRIGGER_KEYWORDS = stringPreferencesKey("trigger_keywords")
         val LIVE_DURATION_SEC = intPreferencesKey("live_duration_sec")
@@ -62,6 +64,13 @@ class SettingsRepository(private val context: Context) {
         val NIGHT_SCREEN_OFF_ENABLED = booleanPreferencesKey("night_screen_off_enabled")
         val NIGHT_LIVE_BRIGHTNESS = floatPreferencesKey("night_live_brightness")
         val AUTO_CLEAR_TRIGGER_NOTIFICATIONS = booleanPreferencesKey("auto_clear_trigger_notifications")
+        val MOTION_ZONE_LEFT = floatPreferencesKey("motion_zone_left")
+        val MOTION_ZONE_TOP = floatPreferencesKey("motion_zone_top")
+        val MOTION_ZONE_RIGHT = floatPreferencesKey("motion_zone_right")
+        val MOTION_ZONE_BOTTOM = floatPreferencesKey("motion_zone_bottom")
+        val MOTION_SENSITIVITY = intPreferencesKey("motion_sensitivity")
+        val MOTION_MIN_AREA_PCT = intPreferencesKey("motion_min_area_pct")
+        val MOTION_DWELL_SECONDS = floatPreferencesKey("motion_dwell_seconds")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data
@@ -79,7 +88,10 @@ class SettingsRepository(private val context: Context) {
     suspend fun update(transform: (AppSettings) -> AppSettings) {
         context.dataStore.edit { prefs ->
             val updated = transform(prefs.toAppSettings())
+            val zone = updated.motionZoneConfig()
             prefs[Keys.RTSP_URL] = updated.rtspUrl.trim()
+            prefs[Keys.SUB_STREAM_RTSP_URL] = updated.subStreamRtspUrl.trim()
+            prefs[Keys.TRIGGER_SOURCE] = updated.triggerSource.name
             prefs[Keys.TRIGGER_PACKAGE] = updated.triggerPackageName.trim()
             prefs[Keys.TRIGGER_KEYWORDS] = updated.triggerKeywords
             prefs[Keys.LIVE_DURATION_SEC] = updated.liveDurationSeconds.coerceIn(15, 120)
@@ -118,11 +130,20 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.NIGHT_SCREEN_OFF_ENABLED] = updated.nightScreenOffEnabled
             prefs[Keys.NIGHT_LIVE_BRIGHTNESS] = updated.nightLiveBrightness.coerceIn(0.05f, 1.0f)
             prefs[Keys.AUTO_CLEAR_TRIGGER_NOTIFICATIONS] = updated.autoClearTriggerNotifications
+            prefs[Keys.MOTION_ZONE_LEFT] = zone.left
+            prefs[Keys.MOTION_ZONE_TOP] = zone.top
+            prefs[Keys.MOTION_ZONE_RIGHT] = zone.right
+            prefs[Keys.MOTION_ZONE_BOTTOM] = zone.bottom
+            prefs[Keys.MOTION_SENSITIVITY] = zone.sensitivity
+            prefs[Keys.MOTION_MIN_AREA_PCT] = zone.minAreaPercent
+            prefs[Keys.MOTION_DWELL_SECONDS] = zone.dwellTimeSeconds
         }
     }
 
     private fun Preferences.toAppSettings(): AppSettings = AppSettings(
         rtspUrl = this[Keys.RTSP_URL] ?: AppSettings.DEFAULT_RTSP_URL,
+        subStreamRtspUrl = this[Keys.SUB_STREAM_RTSP_URL] ?: "",
+        triggerSource = TriggerSource.fromName(this[Keys.TRIGGER_SOURCE]),
         triggerPackageName = this[Keys.TRIGGER_PACKAGE] ?: AppSettings.DEFAULT_TRIGGER_PACKAGE,
         triggerKeywords = this[Keys.TRIGGER_KEYWORDS] ?: AppSettings.DEFAULT_TRIGGER_KEYWORDS,
         liveDurationSeconds = (this[Keys.LIVE_DURATION_SEC] ?: AppSettings.DEFAULT_LIVE_DURATION_SECONDS).coerceIn(15, 120),
@@ -160,6 +181,13 @@ class SettingsRepository(private val context: Context) {
         nightVoiceVolumePercent = (this[Keys.NIGHT_VOICE_VOLUME_PCT] ?: AppSettings.DEFAULT_NIGHT_VOICE_VOLUME_PERCENT).coerceIn(0, 100),
         nightScreenOffEnabled = this[Keys.NIGHT_SCREEN_OFF_ENABLED] ?: true,
         nightLiveBrightness = (this[Keys.NIGHT_LIVE_BRIGHTNESS] ?: AppSettings.DEFAULT_NIGHT_LIVE_BRIGHTNESS).coerceIn(0.05f, 1.0f),
-        autoClearTriggerNotifications = this[Keys.AUTO_CLEAR_TRIGGER_NOTIFICATIONS] ?: true
+        autoClearTriggerNotifications = this[Keys.AUTO_CLEAR_TRIGGER_NOTIFICATIONS] ?: true,
+        motionZoneLeft = (this[Keys.MOTION_ZONE_LEFT] ?: AppSettings.DEFAULT_ZONE_LEFT).coerceIn(0f, 0.9f),
+        motionZoneTop = (this[Keys.MOTION_ZONE_TOP] ?: AppSettings.DEFAULT_ZONE_TOP).coerceIn(0f, 0.9f),
+        motionZoneRight = (this[Keys.MOTION_ZONE_RIGHT] ?: AppSettings.DEFAULT_ZONE_RIGHT).coerceIn(0.1f, 1f),
+        motionZoneBottom = (this[Keys.MOTION_ZONE_BOTTOM] ?: AppSettings.DEFAULT_ZONE_BOTTOM).coerceIn(0.1f, 1f),
+        motionSensitivity = (this[Keys.MOTION_SENSITIVITY] ?: AppSettings.DEFAULT_MOTION_SENSITIVITY).coerceIn(1, 100),
+        motionMinAreaPercent = (this[Keys.MOTION_MIN_AREA_PCT] ?: AppSettings.DEFAULT_MOTION_MIN_AREA_PERCENT).coerceIn(5, 50),
+        motionDwellSeconds = (this[Keys.MOTION_DWELL_SECONDS] ?: AppSettings.DEFAULT_MOTION_DWELL_SECONDS).coerceIn(0f, 3f)
     )
 }

@@ -9,7 +9,8 @@ import java.util.concurrent.atomic.AtomicLong
 enum class AppMode {
     IDLE,
     LIVE_ALERT,
-    SETTINGS
+    SETTINGS,
+    MOTION_ZONE
 }
 
 enum class VoiceUiState {
@@ -257,6 +258,34 @@ class AppStateManager {
         _uiState.update { current ->
             if (current.mode == AppMode.SETTINGS) {
                 current.copy(mode = AppMode.IDLE)
+            } else {
+                current
+            }
+        }
+    }
+
+    fun openMotionZoneEditor() {
+        _uiState.update { current ->
+            current.copy(
+                mode = AppMode.MOTION_ZONE,
+                isTestStream = false,
+                remainingSeconds = 0,
+                sessionElapsedSeconds = 0,
+                isPinned = false,
+                autoExtendCount = 0,
+                lastExtendMessage = null,
+                lastExtendTimestampMs = 0L,
+                voiceState = VoiceUiState.IDLE,
+                voiceDetail = "",
+                voicePromptConsumedForSession = false
+            )
+        }
+    }
+
+    fun closeMotionZoneEditor() {
+        _uiState.update { current ->
+            if (current.mode == AppMode.MOTION_ZONE) {
+                current.copy(mode = AppMode.SETTINGS)
             } else {
                 current
             }

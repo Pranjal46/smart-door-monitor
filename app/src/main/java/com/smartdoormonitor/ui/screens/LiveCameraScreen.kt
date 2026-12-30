@@ -115,9 +115,16 @@ fun LiveCameraScreen(
         onDispose { motionDetector.release() }
     }
 
-    // Lightweight frame-diff motion sampling (~1 fps) during the final seconds only.
+    // Lightweight ROI frame-diff motion sampling (~2 fps) during the final seconds only.
     LaunchedEffect(
         settings.autoExtendOnMotion,
+        settings.motionZoneLeft,
+        settings.motionZoneTop,
+        settings.motionZoneRight,
+        settings.motionZoneBottom,
+        settings.motionSensitivity,
+        settings.motionMinAreaPercent,
+        settings.motionDwellSeconds,
         uiState.isPinned,
         streamState is StreamPlaybackState.Live,
         hasRenderedFirstFrame
@@ -131,9 +138,10 @@ fun LiveCameraScreen(
             return@LaunchedEffect
         }
 
+        val zoneConfig = settings.motionZoneConfig()
         var lastAutoExtendElapsedMs = 0L
         while (true) {
-            delay(1_000L)
+            delay(500L)
             val currentRemaining = latestUiState.remainingSeconds
             if (latestUiState.isPinned) {
                 motionDetector.resetBaseline()
@@ -142,15 +150,16 @@ fun LiveCameraScreen(
 
             // Start sampling 3 seconds before the final 15s window so a fresh baseline is ready.
             if (currentRemaining <= AppSettings.AUTO_EXTEND_TRIGGER_WINDOW_SECONDS + 3) {
-                val motionDetected = motionDetector.checkMotion(playerViewRef)
+                val evaluation = motionDetector.evaluatePlayerView(playerViewRef, zoneConfig)
                 val nowElapsed = SystemClock.elapsedRealtime()
-                if (motionDetected &&
+                if (evaluation.dwellTriggered &&
                     currentRemaining <= AppSettings.AUTO_EXTEND_TRIGGER_WINDOW_SECONDS &&
                     (nowElapsed - lastAutoExtendElapsedMs) >= 8_000L
                 ) {
                     val extended = latestAutoExtendCallback()
                     if (extended) {
                         lastAutoExtendElapsedMs = nowElapsed
+                        motionDetector.resetDwellTimer()
                     }
                 }
             } else {

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CropFree
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -81,6 +82,7 @@ import com.smartdoormonitor.data.PhotoFitMode
 import com.smartdoormonitor.data.ScreenOrientationMode
 import com.smartdoormonitor.data.SlideshowFolderInfo
 import com.smartdoormonitor.data.SlideshowSourceType
+import com.smartdoormonitor.data.TriggerSource
 import com.smartdoormonitor.data.UnlockMode
 import com.smartdoormonitor.data.WebhookMethod
 import com.smartdoormonitor.services.TtsVoiceOption
@@ -105,6 +107,7 @@ fun SettingsScreen(
     onPickGooglePhotos: () -> Unit,
     onClearCachedPhotos: () -> Unit,
     onPickSlideshowFolder: () -> Unit,
+    onOpenMotionZoneEditor: () -> Unit,
     onPreviewVoice: () -> Unit,
     onOpenTtsSettings: () -> Unit,
     onTestStream: () -> Unit,
@@ -127,6 +130,7 @@ fun SettingsScreen(
 
     // Keep local text state decoupled from async DataStore emissions so typing never jumps the cursor
     var rtspUrl by remember { mutableStateOf(settings.rtspUrl) }
+    var subStreamUrl by remember { mutableStateOf(settings.subStreamRtspUrl) }
     var triggerPkg by remember { mutableStateOf(settings.triggerPackageName) }
     var triggerKeywords by remember { mutableStateOf(settings.triggerKeywords) }
     var voicePromptText by remember { mutableStateOf(settings.voicePromptText) }
@@ -327,6 +331,40 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
+                    OutlinedTextField(
+                        value = subStreamUrl,
+                        onValueChange = {
+                            subStreamUrl = it
+                            onUpdateSettings { s -> s.copy(subStreamRtspUrl = it) }
+                        },
+                        label = { Text("Sub-Stream URL Override (optional)") },
+                        placeholder = { Text(AppSettings.deriveSubStreamUrl(rtspUrl).ifBlank { "rtsp://…/stream2" }) },
+                        supportingText = {
+                            val resolved = if (subStreamUrl.isBlank()) {
+                                val derived = AppSettings.deriveSubStreamUrl(rtspUrl)
+                                val display = if (showRtspPassword) {
+                                    derived
+                                } else {
+                                    derived.replace(
+                                        Regex("^(rtsp://)[^/]+@", RegexOption.IGNORE_CASE),
+                                        "$1•••@"
+                                    )
+                                }
+                                "Auto: $display"
+                            } else {
+                                "Using custom sub-stream override for local motion detection"
+                            }
+                            Text(resolved)
+                        },
+                        singleLine = true,
+                        visualTransformation = if (showRtspPassword) {
+                            VisualTransformation.None
+                        } else {
+                            PasswordVisualTransformation()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
                     Text(
                         text = "Uses RTP over TCP (ExoPlayer Media3 1.11.2) with low-latency buffering and automatic reconnect.",
                         color = MonitorColors.TextMuted,
@@ -359,6 +397,55 @@ fun SettingsScreen(
                     title = "Motion Trigger & Duration",
                     icon = Icons.Rounded.NotificationsActive
                 ) {
+                    Text(
+                        text = "Trigger Source",
+                        color = MonitorColors.TextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        TriggerSource.entries.forEach { source ->
+                            FilterChip(
+                                selected = settings.triggerSource == source,
+                                onClick = {
+                                    onUpdateSettings { it.copy(triggerSource = source) }
+                                },
+                                label = { Text(source.label, fontSize = 12.sp) }
+                            )
+                        }
+                    }
+
+                    Button(
+                        onClick = onOpenMotionZoneEditor,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MonitorColors.AccentBlue,
+                            contentColor = Color(0xFF04131E)
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CropFree,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Configure Motion Zone & Sensitivity", fontWeight = FontWeight.SemiBold)
+                    }
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Current ROI: Sensitivity %d · Min Area %d%% · Dwell %.1fs",
+                            settings.motionSensitivity,
+                            settings.motionMinAreaPercent,
+                            settings.motionDwellSeconds
+                        ),
+                        color = MonitorColors.TextMuted,
+                        fontSize = 12.sp
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

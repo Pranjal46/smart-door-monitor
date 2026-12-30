@@ -31,7 +31,10 @@ sealed class StreamPlaybackState {
 }
 
 @OptIn(UnstableApi::class)
-class RtspPlayerManager(private val context: Context) {
+class RtspPlayerManager(
+    private val context: Context,
+    private val disableAudio: Boolean = false
+) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -128,6 +131,11 @@ class RtspPlayerManager(private val context: Context) {
             .setHandleAudioBecomingNoisy(false)
             .build()
             .apply {
+                if (disableAudio) {
+                    trackSelectionParameters = trackSelectionParameters.buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                        .build()
+                }
                 playWhenReady = true
                 repeatMode = Player.REPEAT_MODE_OFF
                 addListener(playerListener)

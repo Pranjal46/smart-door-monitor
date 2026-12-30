@@ -15,4 +15,5 @@ class AppContainer(context: Context) {
     val appStateManager = AppStateManager()
     val unlockCoordinator = DoorUnlockCoordinator()
     val rtspPlayerManager = RtspPlayerManager(appContext)
+    val backgroundMotionPlayerManager = RtspPlayerManager(appContext, disableAudio = true)
 }
